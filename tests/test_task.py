@@ -144,6 +144,22 @@ class TestTask(unittest.TestCase):
         self.assertEqual(self.expected(d), content(0, SIZE))
 
 
+    def test_live_progress_within_slice(self):
+        """progress_bytes() must climb *inside* a slice, not jump at slice
+        boundaries (that made the UI look frozen at 0%)."""
+        d = tempfile.mkdtemp()
+        t = Task(self.url, d, n=8, force_new=True)
+        th = threading.Thread(target=t.start, daemon=True)
+        th.start()
+        time.sleep(1.5)
+        p1 = t.progress_bytes()
+        time.sleep(1.0)
+        p2 = t.progress_bytes()
+        t.cancel()
+        th.join(10)
+        self.assertGreater(p1, 0, "no progress reported mid-slice")
+        self.assertGreater(p2, p1, "progress stalled while downloading")
+
     def test_scan_resumable_and_adopt(self):
         """M3 startup path: scan_resumable (workdir) finds the interrupted
         sidecar; Task.adopt resumes it without re-probing."""

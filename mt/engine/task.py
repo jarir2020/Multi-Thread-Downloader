@@ -227,6 +227,7 @@ class Task:
                         break
                     os.pwrite(self._fd, data, off)
                     off += len(data)
+                    self.offsets[i] = off   # live progress, not just at slice end
                     self._bump()
                 self.offsets[i] = off
                 self._persist()
@@ -279,6 +280,7 @@ class Task:
                             break
                         os.pwrite(self._fd, data, off)
                         off += len(data)
+                        self._single_off = off   # live progress
                         self._bump()
                     self._single_off = off
                     self._persist()
@@ -306,6 +308,7 @@ class Task:
                                 break
                             f.write(data)
                             off += len(data)
+                            self._single_off = off   # live progress
                             self._bump()
                     self._single_off = off
                     self._persist()

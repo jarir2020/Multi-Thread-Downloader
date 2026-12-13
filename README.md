@@ -5,8 +5,9 @@ Multi-connection segmented HTTP/HTTPS downloads with live progress, speed,
 ETA, pause/resume, and restart-safe state. No dependencies: Python 3.10+
 stdlib only.
 
-**v0.1 — engine + CLI + GUI.** Startup-resume scan (M3) is next; see
-[PLAN-v0.1.md](PLAN-v0.1.md). The full feature spec lives in
+**v0.2 — engine + CLI + GUI.** Duplicate-URL guard, live per-chunk progress,
+partials in `~/.cache/mtd`, restart-safe resume scan. See
+[PLAN-v0.1.md](PLAN-v0.1.md); the full feature spec lives in
 [Plan.md](Plan.md).
 
 ## Quick start
@@ -46,10 +47,12 @@ from where it left off. `Ctrl-C` again aborts and cleans up.
 
 ## Resume after restart
 
-On launch the GUI scans the default download folder for interrupted downloads
-(a sidecar + `.part` with no finished file) and lists them as *interrupted*.
-**Resume / Resume All** picks them back up from the saved offsets; **Cancel**
-discards them. This is also what makes a crash-or-reboot recoverable.
+On launch the GUI scans the workdir (`~/.cache/mtd`) for interrupted
+downloads (a sidecar + partial with no finished file) and lists them as
+*interrupted*. **Resume / Resume All** picks them back up from the saved
+offsets; **Cancel** discards them. This is also what makes a
+crash-or-reboot recoverable. Re-adding the same URL is de-duplicated: it
+resumes the existing download instead of starting a second one.
 
 ## Tests
 

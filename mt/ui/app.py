@@ -9,7 +9,7 @@ from collections import deque
 from tkinter import filedialog, ttk
 
 from ..engine import Task
-from ..engine.state import scan_resumable
+from ..engine.state import find_by_url, scan_resumable
 
 MAX_ACTIVE = 3
 HIST = 3.0  # seconds of history kept for speed/ETA
@@ -66,8 +66,8 @@ class App:
         self.rows: list[Row] = []
 
         root.title("Multi-Thread Downloader")
-        root.geometry("1080x440")
-        root.minsize(720, 320)
+        root.geometry("1220x440")
+        root.minsize(900, 320)
         self._build_ui()
         self._scan_resumable()
         root.after(POLL_MS, self._poll)
@@ -168,20 +168,51 @@ class App:
             r.task.error = str(e)
             r.task.q.put(("failed", r.task, {"error": str(e)}))
 
+    def _add_row(self, url, task, status):
+        """Insert one table row for a task in the given initial status."""
+        r = Row(url)
+        r.task = task
+        r.thread = threading.Thread(target=self._runner, args=(r,), daemon=True)
+        b = task.progress_bytes()
+        total = task.total
+        r.item = self.tree.insert("", "end", values=(
+            r.name, _human(total), _human(b),
+            f"{100 * b / total:.1f}%" if total else "?",
+            "—", "—", status, url))
+        r.status = status
+        self.rows.append(r)
+        return r
+
     def _enqueue(self, txt, out_dir, n):
         urls = [u.strip() for u in txt.get("1.0", "end").splitlines() if u.strip()]
         if not urls:
             return False
         os.makedirs(out_dir, exist_ok=True)
+        known = {r.url for r in self.rows}
+        added = resumed = skipped = 0
         for u in urls:
-            r = Row(u)
-            r.task = Task(u, out_dir, n=n, q=self.q)
-            r.thread = threading.Thread(target=self._runner, args=(r,), daemon=True)
-            r.item = self.tree.insert("", "end", values=(
-                r.name, "", "", "", "", "", "queued", u))
-            self.rows.append(r)
-        self.status.config(text=f"Added {len(urls)} download(s)")
-        return True
+            if u in known:
+                skipped += 1            # one row per URL — never a duplicate
+                continue
+            known.add(u)
+            path, st = find_by_url(u)   # interrupted work left in the workdir?
+            if st:
+                t = Task.adopt(path, q=self.q)
+                if t:
+                    self._add_row(u, t, "interrupted")
+                    resumed += 1
+            else:
+                self._add_row(u, Task(u, out_dir, n=n, q=self.q), "queued")
+                added += 1
+        msgs = []
+        if added:
+            msgs.append(f"added {added}")
+        if resumed:
+            msgs.append(f"resumed {resumed} interrupted")
+        if skipped:
+            msgs.append(f"skipped {skipped} duplicate(s)")
+        self.status.config(text=" · ".join(msgs) if msgs else "Nothing to add")
+        return bool(added or resumed)
 
     def _scan_resumable(self):
         """On startup, list interrupted downloads (workdir sidecar + .part,
@@ -190,26 +221,23 @@ class App:
         Partials live in the global workdir (~/.cache/mtd), so user folders
         are never scanned and never hold .part files.
         """
-        found = []
+        from ..engine import state as _state
+        seen = set()
+        found = 0
         for path, st in scan_resumable():
+            key = (st.get("url"), st.get("save_dir"))
+            if key in seen:
+                _state.prune(st)   # duplicate entry for same URL+dest: keep one
+                continue
+            seen.add(key)
             t = Task.adopt(path, q=self.q)
             if t is None:
                 continue
-            r = Row(st.get("url") or st.get("final_name", ""))
-            r.task = t
-            r.thread = threading.Thread(target=self._runner, args=(r,), daemon=True)
-            b = t.progress_bytes()
-            total = t.total
-            r.item = self.tree.insert("", "end", values=(
-                r.name, _human(total), _human(b),
-                f"{100 * b / total:.1f}%" if total else "?",
-                "—", "—", "interrupted", st.get("url", "")))
-            r.status = "interrupted"
-            self.rows.append(r)
-            found.append(r)
+            self._add_row(st.get("url") or st.get("final_name", ""), t, "interrupted")
+            found += 1
         if found:
             self.status.config(
-                text=f"Found {len(found)} interrupted download(s) — "
+                text=f"Found {found} interrupted download(s) — "
                      f"select and Resume to continue, or Cancel to discard.")
 
     # ---------- actions ----------
