@@ -4,7 +4,7 @@
 
 **Stack (defaults chosen):**
 - Python 3.14, **stdlib only** (`urllib`, `http.client`, `threading`, `sqlite3`-not-used, `tkinter`) — zero install, runs immediately. (Tkinter verified available.)
-- State: one JSON sidecar per download (`<file>.mtdl.json`) next to the `.part` file — self-contained, easy to delete/rename.
+- State: one JSON sidecar per download; partials + sidecars live in a global workdir (`~/.cache/mtd`, override `MTD_WORKDIR`) keyed by a per-download token — destination folders only ever receive finished files (moved in on completion).
 
 ## In scope (v0.1)
 

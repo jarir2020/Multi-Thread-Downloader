@@ -2,8 +2,10 @@
 
 import http.client
 import os
+import shutil
 import threading
 import time
+import uuid
 import queue as _queue
 
 from . import net, slices, state
@@ -18,6 +20,7 @@ class Task:
         self.force_new = force_new
         self.q = q if q is not None else _queue.Queue()
         self.id = url
+        self.token = uuid.uuid4().hex   # keys the workdir part + sidecar
 
         self.final_url = url
         self.total = None
@@ -93,7 +96,7 @@ class Task:
         st = state.load_state(sidecar_path)
         if not st or not st.get("url"):
             return None
-        save_dir = os.path.dirname(os.path.abspath(sidecar_path))
+        save_dir = st.get("save_dir") or os.path.dirname(os.path.abspath(sidecar_path))
         t = cls(st["url"], save_dir, n=n or st.get("n", 8), q=q)
         t._adopt_state(st)
         t.final_url = st.get("final_url") or st["url"]
@@ -122,9 +125,8 @@ class Task:
 
             resume_st = None
             if not self.force_new:
-                st = state.load_state(state.state_path(self.save_dir, state.name_from_url(self.url)))
-                if st and st.get("url") == self.url:
-                    resume_st = st
+                _, st = state.find_by_url(self.url)
+                resume_st = st
             if resume_st is not None:
                 self._adopt_state(resume_st)
             else:
@@ -161,7 +163,7 @@ class Task:
         return True
 
     def _init_state(self):
-        name, _ = state.pick_final_name(self.url, self.save_dir, self.force_new)
+        name = state.pick_final_name(self.url, self.save_dir)
         self.final_name = name
         if self.single or not self.range_ok or self.total is None:
             self.mode = "single"
@@ -170,11 +172,14 @@ class Task:
         self.state = state.new_state(self.url, self.final_url, self.total,
                                      self.range_ok, self.final_name,
                                      self.n if self.mode == "segments" else 1,
-                                     self.mode)
+                                     self.mode, self.token, self.save_dir)
         self.offsets = [0] * len(self.state["resume"])
         self._open_part(fresh=True)
 
     def _adopt_state(self, st):
+        self.token = st["token"]
+        if st.get("save_dir"):
+            self.save_dir = os.path.abspath(st["save_dir"])
         self.final_name = st["final_name"]
         self.total = st["total"]
         self.range_ok = st["range_ok"]
@@ -187,11 +192,11 @@ class Task:
         self._persist()
 
     def _open_part(self, fresh):
-        p = state.part_path(self.save_dir, self.final_name)
+        p = state.part_path(self.token)
         fd = os.open(p, os.O_CREAT | os.O_RDWR)
         if fresh:
-            # Brand-new part file: ftruncate also clears bytes left by any
-            # earlier run (previous force_new or crash) under this name.
+            # Brand-new token: ftruncate also clears any stale bytes from a
+            # previous run under this exact token.
             os.ftruncate(fd, self.total or 0)
         elif self.total:
             os.ftruncate(fd, self.total)
@@ -364,7 +369,7 @@ class Task:
             return
         self.state["resume"] = list(self.offsets)
         self.state["single_offset"] = self._single_off
-        state.save_state(state.state_path(self.save_dir, self.final_name), self.state)
+        state.save_state(state.state_path(self.token), self.state)
 
     def _save_loop(self):
         while True:
@@ -380,7 +385,8 @@ class Task:
             self._emit("failed", error="canceled before start")
             return False
         self._close_files()
-        state.delete_state(state.state_path(self.save_dir, self.final_name))
+        if self.state:
+            state.prune(self.state)
         if self._part and os.path.exists(self._part):
             os.remove(self._part)
         self._emit("failed", error="canceled")
@@ -393,8 +399,11 @@ class Task:
             return
         self._close_files()
         final = os.path.join(self.save_dir, self.final_name)
-        os.replace(self._part, final)
-        state.delete_state(state.state_path(self.save_dir, self.final_name))
+        os.makedirs(self.save_dir, exist_ok=True)
+        # The part lives in the global workdir; move the finished file into
+        # the destination so only complete files ever appear there.
+        shutil.move(self._part, final)
+        state.delete_state(state.state_path(self.token))
         dur = time.time() - (self._started_at or time.time())
         self._emit("done", path=final, total=self.total, seconds=dur)
 

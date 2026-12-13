@@ -6,8 +6,10 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from mt.engine import Task
+from mt.engine import state as mstate
 
 SIZE = 16 << 20        # 16 MiB
 CHUNK = 65536
@@ -67,6 +69,15 @@ class TestTask(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+
+    def setUp(self):
+        # each test gets its own workdir so partials/sidecars never cross
+        self._wd = tempfile.mkdtemp()
+        self._patcher = mock.patch.dict(os.environ, {"MTD_WORKDIR": self._wd})
+        self._patcher.start()
+
+    def tearDown(self):
+        self._patcher.stop()
 
     def expected(self, d):
         return open(os.path.join(d, "f.bin"), "rb").read()
@@ -134,10 +145,8 @@ class TestTask(unittest.TestCase):
 
 
     def test_scan_resumable_and_adopt(self):
-        """M3 startup path: scan_resumable finds the interrupted sidecar,
-        Task.adopt resumes it without re-probing."""
-        from mt.engine import state as _state
-
+        """M3 startup path: scan_resumable (workdir) finds the interrupted
+        sidecar; Task.adopt resumes it without re-probing."""
         d = tempfile.mkdtemp()
         t1 = Task(self.url, d, n=4)
         th = threading.Thread(target=t1.start, daemon=True)
@@ -147,7 +156,7 @@ class TestTask(unittest.TestCase):
             time.sleep(0.05)
         t1.pause()
 
-        hits = _state.scan_resumable(d)
+        hits = mstate.scan_resumable()
         self.assertEqual(len(hits), 1)
         path, st = hits[0]
         self.assertEqual(st["final_name"], "f.bin")
@@ -155,10 +164,11 @@ class TestTask(unittest.TestCase):
         t2 = Task.adopt(path)
         self.assertIsNotNone(t2)
         self.assertEqual(t2.total, SIZE)
+        self.assertEqual(t2.save_dir, d)  # destination restored from sidecar
         self.assertTrue(t2.start())
         self.assertEqual(self.expected(d), content(0, SIZE))
         # a finished download leaves nothing for the next scan
-        self.assertEqual(_state.scan_resumable(d), [])
+        self.assertEqual(mstate.scan_resumable(), [])
 
 
 if __name__ == "__main__":

@@ -16,7 +16,9 @@ HIST = 3.0  # seconds of history kept for speed/ETA
 POLL_MS = 250
 
 COLS = ("name", "size", "done", "pct", "speed", "eta", "status")
-HEAD = ("Name", "Size", "Done", "%", "Speed", "ETA", "Status")
+HDR = {"name": "Name", "size": "Size", "done": "Done", "pct": "%",
+       "speed": "Speed", "eta": "ETA", "status": "Status", "url": "URL"}
+DEFAULT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 
 
 def _human(n):
@@ -64,8 +66,8 @@ class App:
         self.rows: list[Row] = []
 
         root.title("Multi-Thread Downloader")
-        root.geometry("860x420")
-        root.minsize(640, 320)
+        root.geometry("1080x440")
+        root.minsize(720, 320)
         self._build_ui()
         self._scan_resumable()
         root.after(POLL_MS, self._poll)
@@ -87,19 +89,24 @@ class App:
         self.lbl_speed = ttk.Label(top, text="0 B/s")
         self.lbl_speed.pack(side="left")
 
+        body = ttk.Frame(self.root)
+        body.pack(fill="both", expand=True, padx=(8, 0), pady=4)
         cols = COLS + ("url",)
-        self.tree = ttk.Treeview(self.root, columns=cols, show="headings", height=14)
-        widths = {"name": 220, "size": 70, "done": 70, "pct": 44,
-                  "speed": 80, "eta": 70, "status": 90, "url": 260}
+        self.tree = ttk.Treeview(body, columns=cols, show="headings", height=14)
+        widths = {"name": 200, "size": 64, "done": 64, "pct": 46,
+                  "speed": 76, "eta": 64, "status": 110, "url": 320}
         for c in cols:
-            self.tree.heading(c, text=HEAD[c] if c in HEAD else "URL")
-            self.tree.column(c, width=widths[c], anchor="w",
+            self.tree.heading(c, text=HDR[c])
+            self.tree.column(c, width=widths[c], minwidth=40, anchor="w",
                               stretch=(c in ("name", "url")))
-        vsb = ttk.Scrollbar(self.root, orient="vertical",
-                            command=self.tree.yview)
-        self.tree.configure(yscrollcommand=vsb.set)
-        self.tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=4)
-        vsb.pack(side="left", fill="y", pady=4)
+        vsb = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(body, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
 
         row2 = ttk.Frame(self.root, padding=8)
         row2.pack(fill="x")
@@ -116,29 +123,41 @@ class App:
         d.title("Add Downloads")
         d.transient(self.root)
         d.grab_set()
-        f = ttk.Frame(d, padding=10)
+        f = ttk.Frame(d, padding=12)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text="URLs (one per line):").pack(anchor="w")
-        txt = tk.Text(f, height=5, width=60)
+        txt = tk.Text(f, height=5, width=64)
         txt.pack(fill="x", pady=(4, 10))
-        save = [os.path.join(os.path.expanduser("~"), "Downloads")]
+
+        save_dir = tk.StringVar(value=DEFAULT_DIR)
         ttk.Label(f, text="Save to:").pack(anchor="w")
         ff = ttk.Frame(f)
         ff.pack(fill="x", pady=(4, 10))
-        ent = ttk.Entry(ff, textvariable=save)
+        ent = ttk.Entry(ff, textvariable=save_dir)
         ent.pack(side="left", fill="x", expand=True)
-        ttk.Button(ff, text="Browse…",
-                   command=lambda: ent.set(filedialog.askdirectory(
-                       initialdir=save[0] or ".")) if save[0] else None
-                   ).pack(side="left", padx=(6, 0))
-        nn = tk.IntVar(value=8)
-        ff2 = ttk.Frame(f)
-        ff2.pack(anchor="w")
-        ttk.Label(ff2, text="Connections:").pack(side="left")
-        ttk.Spinbox(ff2, from_=1, to=32, textvariable=nn, width=4).pack(side="left")
-        ttk.Button(d, text="Add",
-                   command=lambda: self._enqueue(txt, save[0], nn) and d.destroy()
-                   ).pack(fill="x", padx=10, pady=(0, 10))
+
+        def browse():
+            chosen = filedialog.askdirectory(
+                parent=d, title="Choose download folder",
+                initialdir=save_dir.get() or os.path.expanduser("~"))
+            if chosen:
+                save_dir.set(chosen)
+
+        ttk.Button(ff, text="Browse…", command=browse).pack(side="left", padx=(6, 0))
+
+        conns = tk.IntVar(value=8)
+        crow = ttk.Frame(f)
+        crow.pack(anchor="w")
+        ttk.Label(crow, text="Connections:").pack(side="left")
+        ttk.Spinbox(crow, from_=1, to=32, textvariable=conns, width=4).pack(
+            side="left", padx=(4, 0))
+
+        def add():
+            out = save_dir.get().strip() or DEFAULT_DIR
+            if self._enqueue(txt, out, conns.get()):
+                d.destroy()
+
+        ttk.Button(d, text="Add", command=add).pack(fill="x", padx=12, pady=(0, 12))
 
     @staticmethod
     def _runner(r):
@@ -164,12 +183,15 @@ class App:
         self.status.config(text=f"Added {len(urls)} download(s)")
         return True
 
-    def _scan_resumable(self, save_dir=None):
-        """On startup, list interrupted downloads (sidecar + .part, no final
-        file) so the user can resume or discard them."""
-        save_dir = save_dir or os.path.join(os.path.expanduser("~"), "Downloads")
+    def _scan_resumable(self):
+        """On startup, list interrupted downloads (workdir sidecar + .part,
+        destination final file missing) so the user can resume or discard them.
+
+        Partials live in the global workdir (~/.cache/mtd), so user folders
+        are never scanned and never hold .part files.
+        """
         found = []
-        for path, st in scan_resumable(save_dir):
+        for path, st in scan_resumable():
             t = Task.adopt(path, q=self.q)
             if t is None:
                 continue

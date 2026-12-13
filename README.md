@@ -33,12 +33,16 @@ from where it left off. `Ctrl-C` again aborts and cleans up.
 ## How it works
 
 - A probe request detects file size and `Range` support.
-- The file is preallocated (`<name>.part`) and split into N byte slices;
-  each worker thread `seek`s into its slice — no separate merge step, the
-  finished `.part` is just renamed.
+- The partial file is preallocated **in a global workdir**
+  (`~/.cache/mtd`, override with `MTD_WORKDIR`), split into N byte slices;
+  each worker thread `seek`s into its slice — no separate merge step.
+- When the download finishes, the complete file is **moved** into your chosen
+  destination, so download folders only ever hold finished files and are
+  never bloated with `.part` chunks.
 - Servers without `Range` support automatically fall back to a single stream.
-- Per-slice offsets are persisted to `<name>.mtdl.json`, so an interrupted
-  download (Ctrl-C, crash, reboot) resumes exactly where it stopped.
+- Per-slice offsets are persisted to a sidecar in the workdir, so an
+  interrupted download (Ctrl-C, crash, reboot) resumes exactly where it
+  stopped.
 
 ## Resume after restart
 

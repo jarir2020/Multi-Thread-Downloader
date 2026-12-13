@@ -1,6 +1,13 @@
-"""Per-download state sidecar: <final_name>.mtdl.json next to <final_name>.part.
+"""Download state.
 
-Layout is self-contained so a download can be moved/deleted with its file.
+All partial work happens in a global working dir (default ~/.cache/mtd), so
+user folders (e.g. ~/Downloads) only ever receive finished files:
+
+    <workdir>/<token>.part        -- the in-progress file (preallocated)
+    <workdir>/<token>.mtdl.json   -- the sidecar (offsets + destination)
+
+On completion the part is moved into the destination dir under its final
+name and both cache entries are removed.
 """
 
 import json
@@ -9,9 +16,10 @@ import re
 import time
 import urllib.parse
 
-VERSION = 1
+VERSION = 2
 SIDE = ".mtdl.json"
 PART = ".part"
+WORKDIR_ENV = "MTD_WORKDIR"
 
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -28,22 +36,38 @@ def name_from_url(url):
     return safe_name(base)
 
 
-def state_path(save_dir, final_name):
-    return os.path.join(save_dir, final_name + SIDE)
+def workdir():
+    """Persistent working dir for in-progress parts + sidecars."""
+    env = os.environ.get(WORKDIR_ENV)
+    if env:
+        d = os.path.abspath(env)
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or \
+            os.path.join(os.path.expanduser("~"), ".cache")
+        d = os.path.join(base, "mtd")
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
-def part_path(save_dir, final_name):
-    return os.path.join(save_dir, final_name + PART)
+def state_path(token):
+    return os.path.join(workdir(), token + SIDE)
 
 
-def new_state(url, final_url, total, range_ok, final_name, n, mode="segments"):
+def part_path(token):
+    return os.path.join(workdir(), token + PART)
+
+
+def new_state(url, final_url, total, range_ok, final_name, n, mode,
+              token, save_dir):
     return {
         "version": VERSION,
+        "token": token,
         "url": url,
         "final_url": final_url,
         "total": total,
         "range_ok": bool(range_ok),
         "final_name": final_name,
+        "save_dir": save_dir,
         "mode": mode,
         "n": n,
         "resume": [0] * n if mode == "segments" else [],
@@ -80,52 +104,61 @@ def delete_state(path):
         pass
 
 
-def scan_resumable(save_dir):
-    """Find interrupted downloads in save_dir: a valid sidecar whose .part
-    still exists and whose final file does not. Returns [(sidecar_path, st)].
+def prune(st):
+    """Remove a finished/stale cache entry (part + sidecar)."""
+    delete_state(state_path(st["token"]))
+    try:
+        os.remove(part_path(st["token"]))
+    except OSError:
+        pass
 
-    Sidecars whose download clearly finished (final file present) are pruned.
+
+def scan_resumable():
+    """Find interrupted downloads in the workdir: a valid sidecar whose .part
+    still exists and whose destination final file does not.
+
+    Returns [(sidecar_path, st)]; finished-or-orphaned entries are pruned.
     """
     found = []
-    if not os.path.isdir(save_dir):
+    wd = os.environ.get(WORKDIR_ENV)
+    base = os.path.abspath(wd) if wd else workdir()
+    if not os.path.isdir(base):
         return found
-    for fn in sorted(os.listdir(save_dir)):
+    for fn in sorted(os.listdir(base)):
         if not fn.endswith(SIDE):
             continue
-        path = os.path.join(save_dir, fn)
+        path = os.path.join(base, fn)
         st = load_state(path)
-        if not st or not st.get("final_name"):
+        if not st or not st.get("token") or not st.get("final_name"):
             continue
-        final = os.path.join(save_dir, st["final_name"])
-        part = part_path(save_dir, st["final_name"])
-        if os.path.exists(final):
-            delete_state(path)  # finished but sidecar was left behind
+        part = part_path(st["token"])
+        final = os.path.join(st.get("save_dir") or "", st["final_name"])
+        if final and os.path.exists(final):
+            prune(st)  # finished but cache entry was left behind
             continue
         if not os.path.exists(part):
+            prune(st)  # part vanished; nothing to resume
             continue
         found.append((path, st))
     return found
 
 
-def pick_final_name(url, save_dir, force_new=False):
-    """Choose a final filename; return (final_name, resume_state_or_None).
+def find_by_url(url):
+    """First resumable sidecar matching `url` — (path, st) or (None, None)."""
+    for path, st in scan_resumable():
+        if st.get("url") == url:
+            return path, st
+    return None, None
 
-    A matching sidecar resumes an interrupted download; an existing target
-    file or .part without sidecar gets a " (n)" suffix.
-    """
+
+def pick_final_name(url, save_dir):
+    """Destination filename, deduped against existing files in save_dir."""
     base = name_from_url(url)
-    if not force_new:
-        st = load_state(state_path(save_dir, base))
-        if st and st.get("url") == url:
-            return st["final_name"], st
     name, i = base, 1
-    while (os.path.exists(part_path(save_dir, name))
-           or os.path.exists(os.path.join(save_dir, name))):
+    while os.path.exists(os.path.join(save_dir, name)):
         stem, dot, ext = base.rpartition(".")
-        cand = f"{stem} ({i}){dot}{ext}" if dot else f"{base} ({i})"
-        if os.path.exists(part_path(save_dir, cand)) and not os.path.exists(state_path(save_dir, cand)):
-            cand = cand  # orphan part; keep deduping
-        name, i = cand, i + 1
+        name = f"{stem} ({i}){dot}{ext}" if dot else f"{base} ({i})"
+        i += 1
         if i > 50:
             raise RuntimeError("too many filename collisions")
-    return name, None
+    return name
