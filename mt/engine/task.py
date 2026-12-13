@@ -40,6 +40,7 @@ class Task:
         self._retries = 0
         self.error = None
         self.state = None
+        self._resuming = False
         self._part = None
         self._fd = None
         self._started_at = None
@@ -85,6 +86,20 @@ class Task:
 
     # ---------- main flow ----------
 
+    @classmethod
+    def adopt(cls, sidecar_path, q=None, n=None):
+        """Build a Task from a persisted sidecar, ready to start() without
+        re-probing (used for startup resume of interrupted downloads)."""
+        st = state.load_state(sidecar_path)
+        if not st or not st.get("url"):
+            return None
+        save_dir = os.path.dirname(os.path.abspath(sidecar_path))
+        t = cls(st["url"], save_dir, n=n or st.get("n", 8), q=q)
+        t._adopt_state(st)
+        t.final_url = st.get("final_url") or st["url"]
+        t._resuming = True
+        return t
+
     def start(self):
         """Blocking: run the task to done/failed/canceled. Returns True on done."""
         try:
@@ -96,19 +111,24 @@ class Task:
 
     def _run(self):
         os.makedirs(self.save_dir, exist_ok=True)
-        pr = net.probe(self.url)
-        self.final_url = pr.url
-        self.total, self.range_ok = pr.total, pr.range_ok
-
-        resume_st = None
-        if not self.force_new:
-            st = state.load_state(state.state_path(self.save_dir, state.name_from_url(self.url)))
-            if st and st.get("url") == self.url:
-                resume_st = st
-        if resume_st is not None:
-            self._adopt_state(resume_st)
+        if self._resuming:
+            # State was adopted from a sidecar; trust it and skip the probe.
+            # Workers will reopen RangeStreams from the saved offsets.
+            pass
         else:
-            self._init_state()
+            pr = net.probe(self.url)
+            self.final_url = pr.url
+            self.total, self.range_ok = pr.total, pr.range_ok
+
+            resume_st = None
+            if not self.force_new:
+                st = state.load_state(state.state_path(self.save_dir, state.name_from_url(self.url)))
+                if st and st.get("url") == self.url:
+                    resume_st = st
+            if resume_st is not None:
+                self._adopt_state(resume_st)
+            else:
+                self._init_state()
 
         if self._stop.is_set():
             return self._cleanup_canceled()
@@ -265,6 +285,10 @@ class Task:
                     continue  # paused: outer loop blocks, then resumes from off
                 else:
                     # No range support: plain GET from byte 0 (no resume possible).
+                    if off > 0:
+                        os.ftruncate(self._fd, 0)  # cannot resume; restart clean
+                        off = 0
+                        self._single_off = 0
                     stream = net.RangeStream(self.final_url, 0, None)
                     if stream.total is not None and off == 0:
                         self.total = stream.total

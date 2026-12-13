@@ -9,6 +9,7 @@ from collections import deque
 from tkinter import filedialog, ttk
 
 from ..engine import Task
+from ..engine.state import scan_resumable
 
 MAX_ACTIVE = 3
 HIST = 3.0  # seconds of history kept for speed/ETA
@@ -66,6 +67,7 @@ class App:
         root.geometry("860x420")
         root.minsize(640, 320)
         self._build_ui()
+        self._scan_resumable()
         root.after(POLL_MS, self._poll)
 
     # ---------- UI ----------
@@ -75,6 +77,8 @@ class App:
         top.pack(fill="x")
         ttk.Button(top, text="＋ Add URLs…", command=self._add_dialog).pack(side="left")
         ttk.Button(top, text="Pause All", command=self._pause_all).pack(
+            side="left", padx=(8, 0))
+        ttk.Button(top, text="Resume All", command=self._resume_all).pack(
             side="left", padx=(8, 0))
         ttk.Label(top, text="  Downloads:").pack(side="left", padx=(24, 2))
         self.lbl_counts = ttk.Label(top, text="0 active · 0 queued · 0 paused · 0 done")
@@ -136,6 +140,15 @@ class App:
                    command=lambda: self._enqueue(txt, save[0], nn) and d.destroy()
                    ).pack(fill="x", padx=10, pady=(0, 10))
 
+    @staticmethod
+    def _runner(r):
+        """Thread target: run a Task, surfacing unexpected errors to the UI."""
+        try:
+            r.task.start()
+        except Exception as e:
+            r.task.error = str(e)
+            r.task.q.put(("failed", r.task, {"error": str(e)}))
+
     def _enqueue(self, txt, out_dir, n):
         urls = [u.strip() for u in txt.get("1.0", "end").splitlines() if u.strip()]
         if not urls:
@@ -144,20 +157,38 @@ class App:
         for u in urls:
             r = Row(u)
             r.task = Task(u, out_dir, n=n, q=self.q)
-
-            def _run(t=r.task, row=r):
-                try:
-                    t.start()
-                except Exception as e:  # unexpected: surface it to the UI
-                    t.error = str(e)
-                    t.q.put(("failed", t, {"error": str(e)}))
-
-            r.thread = threading.Thread(target=_run, daemon=True)
+            r.thread = threading.Thread(target=self._runner, args=(r,), daemon=True)
             r.item = self.tree.insert("", "end", values=(
                 r.name, "", "", "", "", "", "queued", u))
             self.rows.append(r)
         self.status.config(text=f"Added {len(urls)} download(s)")
         return True
+
+    def _scan_resumable(self, save_dir=None):
+        """On startup, list interrupted downloads (sidecar + .part, no final
+        file) so the user can resume or discard them."""
+        save_dir = save_dir or os.path.join(os.path.expanduser("~"), "Downloads")
+        found = []
+        for path, st in scan_resumable(save_dir):
+            t = Task.adopt(path, q=self.q)
+            if t is None:
+                continue
+            r = Row(st.get("url") or st.get("final_name", ""))
+            r.task = t
+            r.thread = threading.Thread(target=self._runner, args=(r,), daemon=True)
+            b = t.progress_bytes()
+            total = t.total
+            r.item = self.tree.insert("", "end", values=(
+                r.name, _human(total), _human(b),
+                f"{100 * b / total:.1f}%" if total else "?",
+                "—", "—", "interrupted", st.get("url", "")))
+            r.status = "interrupted"
+            self.rows.append(r)
+            found.append(r)
+        if found:
+            self.status.config(
+                text=f"Found {len(found)} interrupted download(s) — "
+                     f"select and Resume to continue, or Cancel to discard.")
 
     # ---------- actions ----------
 
@@ -177,17 +208,33 @@ class App:
                 r.task.pause()
                 r.status = "paused"
 
+    def _resume_row(self, r):
+        if r.status == "paused" and r.task:
+            # the original worker thread is blocked on the pause flag;
+            # clearing it resumes it in place
+            r.task.resume()
+            r.status = "downloading"
+        elif r.status == "interrupted" and r.thread is not None:
+            # adopted from a sidecar: hand it to the scheduler, which starts
+            # it within the concurrency cap
+            r.status = "queued"
+
     def _resume_sel(self):
         for r in self._selected():
-            if r.status == "paused" and r.task:
-                # the original worker thread is blocked on the pause flag;
-                # clearing it resumes it in place
-                r.task.resume()
-                r.status = "downloading"
+            self._resume_row(r)
+
+    def _resume_all(self):
+        for r in self.rows:
+            self._resume_row(r)
 
     def _cancel_sel(self):
         for r in self._selected():
-            if r.task and (r.task.running() or r.status == "paused"):
+            if r.status == "interrupted" and r.thread is not None:
+                # never started: start it already stopped so it cleans up
+                r.task.cancel()
+                r.thread.start()
+                r.status = "canceling"
+            elif r.task and (r.task.running() or r.status == "paused"):
                 r.task.cancel()
                 r.status = "canceling"
         self.status.config(text="Canceling…")
@@ -263,12 +310,12 @@ class App:
                     _human(r.speed()) + "/s" if r.speed() > 0 else "—",
                     _dur((total - b) / r.speed()) if total and b < total and r.speed() > 0 else "—",
                     "downloading", r.url]
-        elif r.status == "paused":
+        elif r.status in ("paused", "interrupted"):
             b = t.progress_bytes() if t else 0
             total = t.total if t else None
             vals = [r.name, _human(total), _human(b),
                     f"{100 * b / total:.1f}%" if total else "?", "—", "—",
-                    "paused", r.url]
+                    "interrupted" if r.status == "interrupted" else "paused", r.url]
         elif r.status == "done":
             vals = [r.name, _human(t.total), _human(t.total), "100%", "—", "—",
                     "done ✓", r.url]
@@ -293,7 +340,7 @@ class App:
     def _refresh_counts(self):
         n_act = sum(1 for r in self.rows if r.status == "downloading")
         n_que = sum(1 for r in self.rows if r.status == "queued")
-        n_pas = sum(1 for r in self.rows if r.status == "paused")
+        n_pas = sum(1 for r in self.rows if r.status in ("paused", "interrupted"))
         n_don = sum(1 for r in self.rows if r.status in ("done", "failed", "cancelled"))
         self.lbl_counts.config(
             text=f"{n_act} active · {n_que} queued · {n_pas} paused · {n_don} finished")

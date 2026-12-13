@@ -5,3 +5,4 @@ downloads/
 *.part
 *.mtdl.json
 *.mtdl.json.tmp
+dist/

@@ -59,5 +59,32 @@ class TestSidecar(unittest.TestCase):
         self.assertIsNone(resume)
 
 
+class TestScanResumable(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def _sidecar(self, name, with_part=True, with_final=False):
+        st = state.new_state("u", "u", 100, True, name, 4)
+        state.save_state(state.state_path(self.dir, name), st)
+        if with_part:
+            open(state.part_path(self.dir, name), "wb").close()
+        if with_final:
+            open(os.path.join(self.dir, name), "wb").close()
+
+    def test_finds_interrupted(self):
+        self._sidecar("a.bin")
+        self._sidecar("b.bin", with_part=False)          # no part: skip
+        hits = state.scan_resumable(self.dir)
+        self.assertEqual([h[1]["final_name"] for h in hits], ["a.bin"])
+
+    def test_prunes_completed_sidecar(self):
+        self._sidecar("a.bin", with_final=True)
+        self.assertEqual(state.scan_resumable(self.dir), [])
+        self.assertIsNone(state.load_state(state.state_path(self.dir, "a.bin")))
+
+    def test_missing_dir(self):
+        self.assertEqual(state.scan_resumable(self.dir + "nope"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

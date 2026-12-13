@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Multi-Thread Downloader
+GenericName=Download Manager
+Comment=Multi-connection, resumable download manager
+Exec=mt
+Icon=mt
+Terminal=false
+Categories=Utility;Network;FileTransfer;
+Keywords=download;multi-thread;segmented;idm;

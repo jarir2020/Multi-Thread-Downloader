@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f8cff"/>
+      <stop offset="1" stop-color="#2b5fd9"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <!-- three parallel download arrows (multi-connection) -->
+  <g stroke="#ffffff" stroke-width="7" stroke-linecap="round" fill="none">
+    <path d="M44 30 V62"/>
+    <path d="M64 24 V62"/>
+    <path d="M84 30 V62"/>
+  </g>
+  <g fill="#ffffff">
+    <path d="M44 74 L33 58 H55 Z"/>
+    <path d="M64 74 L53 58 H75 Z"/>
+    <path d="M84 74 L73 58 H95 Z"/>
+  </g>
+  <!-- base tray -->
+  <path d="M30 88 H98 V96 A6 6 0 0 1 92 102 H36 A6 6 0 0 1 30 96 Z" fill="#dce9ff"/>
+</svg>

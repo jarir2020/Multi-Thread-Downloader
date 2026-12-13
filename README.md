@@ -40,8 +40,29 @@ from where it left off. `Ctrl-C` again aborts and cleans up.
 - Per-slice offsets are persisted to `<name>.mtdl.json`, so an interrupted
   download (Ctrl-C, crash, reboot) resumes exactly where it stopped.
 
+## Resume after restart
+
+On launch the GUI scans the default download folder for interrupted downloads
+(a sidecar + `.part` with no finished file) and lists them as *interrupted*.
+**Resume / Resume All** picks them back up from the saved offsets; **Cancel**
+discards them. This is also what makes a crash-or-reboot recoverable.
+
 ## Tests
 
 ```bash
 python3 -m unittest discover -s tests
 ```
+
+## Packaging (Debian/Ubuntu)
+
+```bash
+./packaging/build-deb.sh            # -> dist/mtd_<ver>_amd64.deb
+sudo dpkg -i dist/mtd_<ver>_amd64.deb
+mt        # launch the GUI
+mt-cli    # use from the terminal
+```
+
+The `.deb` installs the `mt` package to `dist-packages`, plus `/usr/bin/mt`,
+`/usr/bin/mt-cli`, a desktop entry and an icon. Requires `python3` (≥ 3.10)
+and `python3-tk`. Rebuild with `./packaging/build-deb.sh <arch>` to target a
+different architecture (e.g. `arm64`).

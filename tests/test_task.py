@@ -133,5 +133,33 @@ class TestTask(unittest.TestCase):
         self.assertEqual(self.expected(d), content(0, SIZE))
 
 
+    def test_scan_resumable_and_adopt(self):
+        """M3 startup path: scan_resumable finds the interrupted sidecar,
+        Task.adopt resumes it without re-probing."""
+        from mt.engine import state as _state
+
+        d = tempfile.mkdtemp()
+        t1 = Task(self.url, d, n=4)
+        th = threading.Thread(target=t1.start, daemon=True)
+        th.start()
+        deadline = time.time() + 30
+        while t1.progress_bytes() < SIZE // 2 and time.time() < deadline:
+            time.sleep(0.05)
+        t1.pause()
+
+        hits = _state.scan_resumable(d)
+        self.assertEqual(len(hits), 1)
+        path, st = hits[0]
+        self.assertEqual(st["final_name"], "f.bin")
+
+        t2 = Task.adopt(path)
+        self.assertIsNotNone(t2)
+        self.assertEqual(t2.total, SIZE)
+        self.assertTrue(t2.start())
+        self.assertEqual(self.expected(d), content(0, SIZE))
+        # a finished download leaves nothing for the next scan
+        self.assertEqual(_state.scan_resumable(d), [])
+
+
 if __name__ == "__main__":
     unittest.main()

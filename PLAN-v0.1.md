@@ -51,7 +51,8 @@ tests/
 ## Milestones
 - **M1 — engine + CLI:** ✅ `python -m mt.cli <url>` downloads with 8 connections and prints speed; Ctrl-C mid-download, re-run → resumes from saved offsets. Verified with File-List.txt URLs (5/10/100 MB, byte-exact vs single-connection).
 - **M2 — GUI:** ✅ `python -m mt` — Tkinter table (progress/speed/ETA/status), add-URL dialog, pause/resume/cancel, queue (max 3 concurrent). Verified headlessly through a real download.
-- **M3 — durability:** startup resume scan (offer to resume `.part`+sidecar found on launch), retry polish, bulk resume from the GUI.
+- **M3 — durability:** ✅ startup resume scan (`Task.adopt` + `state.scan_resumable`) lists interrupted downloads on launch; Resume/Cancel + Resume All act on them; queue + concurrency cap retained; no-range resume restarts clean.
+- **Packaging:** ✅ `./packaging/build-deb.sh` → `dist/mtd_<ver>_<arch>.deb` (GUI + CLI launchers, desktop entry, icon). Installed and verified on this box.
 
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed

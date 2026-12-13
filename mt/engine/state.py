@@ -80,6 +80,33 @@ def delete_state(path):
         pass
 
 
+def scan_resumable(save_dir):
+    """Find interrupted downloads in save_dir: a valid sidecar whose .part
+    still exists and whose final file does not. Returns [(sidecar_path, st)].
+
+    Sidecars whose download clearly finished (final file present) are pruned.
+    """
+    found = []
+    if not os.path.isdir(save_dir):
+        return found
+    for fn in sorted(os.listdir(save_dir)):
+        if not fn.endswith(SIDE):
+            continue
+        path = os.path.join(save_dir, fn)
+        st = load_state(path)
+        if not st or not st.get("final_name"):
+            continue
+        final = os.path.join(save_dir, st["final_name"])
+        part = part_path(save_dir, st["final_name"])
+        if os.path.exists(final):
+            delete_state(path)  # finished but sidecar was left behind
+            continue
+        if not os.path.exists(part):
+            continue
+        found.append((path, st))
+    return found
+
+
 def pick_final_name(url, save_dir, force_new=False):
     """Choose a final filename; return (final_name, resume_state_or_None).
 
