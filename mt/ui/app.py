@@ -18,6 +18,12 @@ POLL_MS = 250
 COLS = ("name", "size", "done", "pct", "speed", "eta", "status")
 HDR = {"name": "Name", "size": "Size", "done": "Done", "pct": "%",
        "speed": "Speed", "eta": "ETA", "status": "Status", "url": "URL"}
+# Columns are always fitted to the window width (Tk Treeview otherwise
+# squishes every column proportionally and clips the header text).
+COL_WEIGHTS = {"name": 20, "size": 7, "done": 7, "pct": 5, "speed": 8,
+               "eta": 7, "status": 11, "url": 25}
+COL_MINS = {"name": 80, "size": 44, "done": 44, "pct": 34, "speed": 56,
+            "eta": 50, "status": 90, "url": 120}
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 
 
@@ -93,20 +99,17 @@ class App:
         body.pack(fill="both", expand=True, padx=(8, 0), pady=4)
         cols = COLS + ("url",)
         self.tree = ttk.Treeview(body, columns=cols, show="headings", height=14)
-        widths = {"name": 200, "size": 64, "done": 64, "pct": 46,
-                  "speed": 76, "eta": 64, "status": 110, "url": 320}
         for c in cols:
             self.tree.heading(c, text=HDR[c])
-            self.tree.column(c, width=widths[c], minwidth=40, anchor="w",
-                              stretch=(c in ("name", "url")))
+            self.tree.column(c, width=COL_MINS[c], anchor="w")
         vsb = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
-        hsb = ttk.Scrollbar(body, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.configure(yscrollcommand=vsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
-        hsb.grid(row=1, column=0, sticky="ew")
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
+        # Fit columns to the live window width so headers/cells never clip.
+        self.tree.bind("<Configure>", lambda e: e.width > 1 and self._fit_columns())
 
         row2 = ttk.Frame(self.root, padding=8)
         row2.pack(fill="x")
@@ -117,6 +120,21 @@ class App:
         self.status.pack(fill="x", padx=8, pady=(0, 8))
 
         self.tree.bind("<Double-1>", lambda e: self._open_selected())
+
+    def _fit_columns(self):
+        """Size every column to the current window width (weight-proportional,
+        with per-column minimums) so header/cell text is never clipped — the
+        Treeview would otherwise squish columns when the window is narrow."""
+        cols = list(COL_WEIGHTS)
+        available = max(self.tree.winfo_width() - 4, sum(COL_MINS.values()))
+        total_w = sum(COL_WEIGHTS.values())
+        widths = {c: COL_MINS[c] for c in cols}
+        surplus = available - sum(COL_MINS.values())
+        if surplus > 0:
+            for c in cols:
+                widths[c] += int(surplus * COL_WEIGHTS[c] / total_w)
+        for c in cols:
+            self.tree.column(c, width=widths[c])
 
     def _add_dialog(self):
         d = tk.Toplevel(self.root)
