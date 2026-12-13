@@ -1,0 +1,137 @@
+"""Engine tests against a local range-capable HTTP server (no network needed)."""
+
+import http.server
+import os
+import tempfile
+import threading
+import time
+import unittest
+
+from mt.engine import Task
+
+SIZE = 16 << 20        # 16 MiB
+CHUNK = 65536
+THROTTLE = 0.015       # seconds per chunk on the server side
+
+
+def content(offset, n):
+    base = int.from_bytes(offset.to_bytes(4, "big"), "big")
+    return bytes(((base + i) % 256) for i in range(n))
+
+
+class RangeHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(SIZE))
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+
+    def do_GET(self):
+        rng = self.headers.get("Range")
+        if rng:
+            s, e = rng.replace("bytes=", "").split("-")
+            s = int(s)
+            e = int(e) if e else SIZE - 1
+            e = min(e, SIZE - 1)
+            if s > e:
+                self.send_response(416)
+                self.end_headers()
+                return
+            total = e - s + 1
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {s}-{e}/{SIZE}")
+            self.send_header("Content-Length", str(total))
+            self.end_headers()
+            for off in range(s, e + 1, CHUNK):
+                self.wfile.write(content(off, min(CHUNK, e + 1 - off)))
+                time.sleep(THROTTLE)
+        else:
+            self.send_response(200)
+            self.send_header("Content-Length", str(SIZE))
+            self.end_headers()
+            for off in range(0, SIZE, CHUNK):
+                self.wfile.write(content(off, CHUNK))
+                time.sleep(THROTTLE)
+
+
+class TestTask(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.HTTPServer(("127.0.0.1", 0), RangeHandler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}/f.bin"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def expected(self, d):
+        return open(os.path.join(d, "f.bin"), "rb").read()
+
+    def test_full_download(self):
+        d = tempfile.mkdtemp()
+        ok = Task(self.url, d, n=4, force_new=True).start()
+        self.assertTrue(ok)
+        self.assertEqual(self.expected(d), content(0, SIZE))
+        self.assertFalse(os.path.exists(os.path.join(d, "f.bin.mtdl.json")))
+        self.assertFalse(os.path.exists(os.path.join(d, "f.bin.part")))
+
+    def test_pause_resume(self):
+        d = tempfile.mkdtemp()
+        t = Task(self.url, d, n=2, force_new=True)
+        th = threading.Thread(target=t.start, daemon=True)
+        th.start()
+        deadline = time.time() + 30
+        while t.progress_bytes() < SIZE // 4 and time.time() < deadline:
+            time.sleep(0.05)
+        t.pause()
+        time.sleep(0.4)
+        p1 = t.progress_bytes()
+        time.sleep(0.5)
+        self.assertEqual(p1, t.progress_bytes(), "progress moved while paused")
+        self.assertTrue(th.is_alive(), "workers left while paused")
+        t.resume()
+        th.join(timeout=60)
+        self.assertFalse(th.is_alive(), "task did not finish after resume")
+        self.assertEqual(self.expected(d), content(0, SIZE))
+        self.assertTrue(os.path.exists(os.path.join(d, "f.bin")))
+
+    def test_cancel_cleans_up(self):
+        d = tempfile.mkdtemp()
+        t = Task(self.url, d, n=2, force_new=True)
+        th = threading.Thread(target=t.start, daemon=True)
+        th.start()
+        deadline = time.time() + 30
+        while t.progress_bytes() < SIZE // 8 and time.time() < deadline:
+            time.sleep(0.05)
+        t.cancel()
+        th.join(timeout=10)
+        self.assertFalse(th.is_alive())
+        self.assertFalse(os.path.exists(os.path.join(d, "f.bin")))
+        self.assertFalse(os.path.exists(os.path.join(d, "f.bin.part")))
+        self.assertFalse(os.path.exists(os.path.join(d, "f.bin.mtdl.json")))
+
+    def test_resume_after_restart(self):
+        """Simulate a restart: pause persists the sidecar, a fresh Task adopts
+        it and continues from the saved offsets."""
+        d = tempfile.mkdtemp()
+        t1 = Task(self.url, d, n=4)
+        th = threading.Thread(target=t1.start, daemon=True)
+        th.start()
+        deadline = time.time() + 30
+        while t1.progress_bytes() < SIZE // 2 and time.time() < deadline:
+            time.sleep(0.05)
+        off = t1.progress_bytes()
+        self.assertGreater(off, SIZE // 4)
+        t1.pause()  # persists offsets; thread then idles (stands in for death)
+
+        t2 = Task(self.url, d, n=4)  # "new process": adopts the sidecar
+        self.assertTrue(t2.start())
+        self.assertEqual(self.expected(d), content(0, SIZE))
+
+
+if __name__ == "__main__":
+    unittest.main()

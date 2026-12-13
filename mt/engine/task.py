@@ -32,6 +32,8 @@ class Task:
         self._stop = threading.Event()
         self._paused = threading.Event()
         self._finished = threading.Event()
+        self._all_done = threading.Event()
+        self._done_slices = 0
         self._lock = threading.Lock()
         self._threads = []
         self._saver = None
@@ -55,6 +57,12 @@ class Task:
                    if o > s)
 
     # ---------- control ----------
+
+    def running(self):
+        """True while a worker set may still be moving (not done/failed/canceled,
+        and not blocked on pause)."""
+        return not self._finished.is_set() and not self._stop.is_set() \
+            and not self._paused.is_set()
 
     def pause(self):
         with self._lock:
@@ -187,7 +195,8 @@ class Task:
                 if stream.start > off:
                     off = stream.start  # server clamped; gap is unfillable
                 end = stream.end
-                while off <= end and not self._stop.is_set():
+                while off <= end and not self._stop.is_set() \
+                        and not self._paused.is_set():
                     data = stream.read(1 << 20)
                     if not data:
                         break
@@ -196,7 +205,14 @@ class Task:
                     self._bump()
                 self.offsets[i] = off
                 self._persist()
-                return
+                if off > end:
+                    self._slice_done()
+                    return
+                if self._stop.is_set():
+                    return
+                # Paused mid-slice: fall back to the outer loop, block on the
+                # pause flag, then reopen this slice from `off`.
+                continue
             except net.RangeNotSupported:
                 # Rare: probe said ranges OK but a ranged GET got 200.
                 self.error = "server stopped supporting Range mid-download"
@@ -231,7 +247,8 @@ class Task:
                     if stream.start > off:
                         off = stream.start
                     end = stream.end
-                    while off <= end and not self._stop.is_set():
+                    while off <= end and not self._stop.is_set() \
+                            and not self._paused.is_set():
                         data = stream.read(1 << 20)
                         if not data:
                             break
@@ -240,7 +257,12 @@ class Task:
                         self._bump()
                     self._single_off = off
                     self._persist()
-                    return
+                    if off > end:
+                        self._all_done.set()
+                        return
+                    if self._stop.is_set():
+                        return
+                    continue  # paused: outer loop blocks, then resumes from off
                 else:
                     # No range support: plain GET from byte 0 (no resume possible).
                     stream = net.RangeStream(self.final_url, 0, None)
@@ -248,7 +270,8 @@ class Task:
                         self.total = stream.total
                     end = stream.total if stream.total is not None else float("inf")
                     with open(self._part, "ab") as f:
-                        while off < end and not self._stop.is_set():
+                        while off < end and not self._stop.is_set() \
+                                and not self._paused.is_set():
                             data = stream.read(1 << 20)
                             if not data:
                                 break
@@ -257,7 +280,17 @@ class Task:
                             self._bump()
                     self._single_off = off
                     self._persist()
-                    return
+                    if off >= end:
+                        self._all_done.set()
+                        return
+                    if self._stop.is_set():
+                        return
+                    if self._paused.is_set():
+                        # A plain GET cannot resume mid-file; restart from 0.
+                        os.ftruncate(self._fd, 0)
+                        off = 0
+                        self._single_off = 0
+                    continue  # retry (server truncation, or post-pause restart)
             except net.RangeNotSupported:
                 self.range_ok = False  # server ignored Range; use plain GET next pass
                 if off > 0:
@@ -277,6 +310,12 @@ class Task:
             finally:
                 if stream:
                     stream.close()
+
+    def _slice_done(self):
+        with self._lock:
+            self._done_slices += 1
+            if self._done_slices == len(self.offsets):
+                self._all_done.set()
 
     def _wait_pause(self):
         if self._paused.is_set():
@@ -304,13 +343,18 @@ class Task:
         state.save_state(state.state_path(self.save_dir, self.final_name), self.state)
 
     def _save_loop(self):
-        while not self._stop.is_set():
-            time.sleep(5)
-            if self._stop.is_set() or self._finished.is_set():
+        while True:
+            # persist every 5 s; wake immediately when work is finished
+            self._all_done.wait(5)
+            if self._stop.is_set() or self._finished.is_set() or \
+                    self._all_done.is_set():
                 break
             self._persist()
 
     def _cleanup_canceled(self):
+        if self.final_name is None:
+            self._emit("failed", error="canceled before start")
+            return False
         self._close_files()
         state.delete_state(state.state_path(self.save_dir, self.final_name))
         if self._part and os.path.exists(self._part):

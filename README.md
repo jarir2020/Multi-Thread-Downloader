@@ -5,13 +5,16 @@ Multi-connection segmented HTTP/HTTPS downloads with live progress, speed,
 ETA, pause/resume, and restart-safe state. No dependencies: Python 3.10+
 stdlib only.
 
-**v0.1 — engine + CLI.** GUI (M2), queue + startup-resume (M3) are next;
-see [PLAN-v0.1.md](PLAN-v0.1.md). The full feature spec lives in
+**v0.1 — engine + CLI + GUI.** Startup-resume scan (M3) is next; see
+[PLAN-v0.1.md](PLAN-v0.1.md). The full feature spec lives in
 [Plan.md](Plan.md).
 
 ## Quick start
 
 ```bash
+# GUI
+python3 -m mt
+
 # 8 connections, save to ~/Downloads
 python3 -m mt.cli "https://example.com/file.zip"
 

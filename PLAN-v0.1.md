@@ -49,9 +49,9 @@ tests/
 ```
 
 ## Milestones
-- **M1 — engine + CLI:** `python -m mt.cli <url>` downloads with 8 connections and prints speed; Ctrl-C mid-download, re-run → resumes from saved offsets. Verify with File-List.txt URLs (5 MB → 100 MB).
-- **M2 — GUI:** add URL, live progress/speed/ETA, pause/resume/cancel working on real downloads.
-- **M3 — durability:** queue, startup resume scan, filename conflicts, retry polish.
+- **M1 — engine + CLI:** ✅ `python -m mt.cli <url>` downloads with 8 connections and prints speed; Ctrl-C mid-download, re-run → resumes from saved offsets. Verified with File-List.txt URLs (5/10/100 MB, byte-exact vs single-connection).
+- **M2 — GUI:** ✅ `python -m mt` — Tkinter table (progress/speed/ETA/status), add-URL dialog, pause/resume/cancel, queue (max 3 concurrent). Verified headlessly through a real download.
+- **M3 — durability:** startup resume scan (offer to resume `.part`+sidecar found on launch), retry polish, bulk resume from the GUI.
 
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed

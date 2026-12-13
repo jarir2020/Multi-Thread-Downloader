@@ -1,0 +1,307 @@
+"""Tkinter GUI: download table, add-URL dialog, pause/resume/cancel, queue."""
+
+import os
+import queue
+import threading
+import time
+import tkinter as tk
+from collections import deque
+from tkinter import filedialog, ttk
+
+from ..engine import Task
+
+MAX_ACTIVE = 3
+HIST = 3.0  # seconds of history kept for speed/ETA
+POLL_MS = 250
+
+COLS = ("name", "size", "done", "pct", "speed", "eta", "status")
+HEAD = ("Name", "Size", "Done", "%", "Speed", "ETA", "Status")
+
+
+def _human(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def _dur(s):
+    s = int(s)
+    return f"{s // 3600:d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+class Row:
+    __slots__ = ("task", "thread", "item", "hist", "status", "url")
+
+    def __init__(self, url):
+        self.url = url
+        self.task = None
+        self.thread = None
+        self.item = None
+        self.hist = deque()
+        self.status = "queued"
+
+    @property
+    def name(self):
+        if self.task and self.task.final_name:
+            return self.task.final_name
+        return self.url.rsplit("/", 1)[-1] or self.url
+
+    def speed(self):
+        if len(self.hist) < 2:
+            return 0.0
+        (t0, b0), (t1, b1) = self.hist[0], self.hist[-1]
+        dt = t1 - t0
+        return max(0.0, (b1 - b0) / dt) if dt > 0 else 0.0
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.q = queue.Queue()
+        self.rows: list[Row] = []
+
+        root.title("Multi-Thread Downloader")
+        root.geometry("860x420")
+        root.minsize(640, 320)
+        self._build_ui()
+        root.after(POLL_MS, self._poll)
+
+    # ---------- UI ----------
+
+    def _build_ui(self):
+        top = ttk.Frame(self.root, padding=8)
+        top.pack(fill="x")
+        ttk.Button(top, text="＋ Add URLs…", command=self._add_dialog).pack(side="left")
+        ttk.Button(top, text="Pause All", command=self._pause_all).pack(
+            side="left", padx=(8, 0))
+        ttk.Label(top, text="  Downloads:").pack(side="left", padx=(24, 2))
+        self.lbl_counts = ttk.Label(top, text="0 active · 0 queued · 0 paused · 0 done")
+        self.lbl_counts.pack(side="left")
+        ttk.Label(top, text="  Total speed:").pack(side="left", padx=(24, 2))
+        self.lbl_speed = ttk.Label(top, text="0 B/s")
+        self.lbl_speed.pack(side="left")
+
+        cols = COLS + ("url",)
+        self.tree = ttk.Treeview(self.root, columns=cols, show="headings", height=14)
+        widths = {"name": 220, "size": 70, "done": 70, "pct": 44,
+                  "speed": 80, "eta": 70, "status": 90, "url": 260}
+        for c in cols:
+            self.tree.heading(c, text=HEAD[c] if c in HEAD else "URL")
+            self.tree.column(c, width=widths[c], anchor="w",
+                              stretch=(c in ("name", "url")))
+        vsb = ttk.Scrollbar(self.root, orient="vertical",
+                            command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=4)
+        vsb.pack(side="left", fill="y", pady=4)
+
+        row2 = ttk.Frame(self.root, padding=8)
+        row2.pack(fill="x")
+        for txt, cmd in (("Pause", self._pause_sel), ("Resume", self._resume_sel),
+                         ("Cancel", self._cancel_sel)):
+            ttk.Button(row2, text=txt, command=cmd).pack(side="left", padx=(0, 8))
+        self.status = ttk.Label(self.root, text="Ready")
+        self.status.pack(fill="x", padx=8, pady=(0, 8))
+
+        self.tree.bind("<Double-1>", lambda e: self._open_selected())
+
+    def _add_dialog(self):
+        d = tk.Toplevel(self.root)
+        d.title("Add Downloads")
+        d.transient(self.root)
+        d.grab_set()
+        f = ttk.Frame(d, padding=10)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text="URLs (one per line):").pack(anchor="w")
+        txt = tk.Text(f, height=5, width=60)
+        txt.pack(fill="x", pady=(4, 10))
+        save = [os.path.join(os.path.expanduser("~"), "Downloads")]
+        ttk.Label(f, text="Save to:").pack(anchor="w")
+        ff = ttk.Frame(f)
+        ff.pack(fill="x", pady=(4, 10))
+        ent = ttk.Entry(ff, textvariable=save)
+        ent.pack(side="left", fill="x", expand=True)
+        ttk.Button(ff, text="Browse…",
+                   command=lambda: ent.set(filedialog.askdirectory(
+                       initialdir=save[0] or ".")) if save[0] else None
+                   ).pack(side="left", padx=(6, 0))
+        nn = tk.IntVar(value=8)
+        ff2 = ttk.Frame(f)
+        ff2.pack(anchor="w")
+        ttk.Label(ff2, text="Connections:").pack(side="left")
+        ttk.Spinbox(ff2, from_=1, to=32, textvariable=nn, width=4).pack(side="left")
+        ttk.Button(d, text="Add",
+                   command=lambda: self._enqueue(txt, save[0], nn) and d.destroy()
+                   ).pack(fill="x", padx=10, pady=(0, 10))
+
+    def _enqueue(self, txt, out_dir, n):
+        urls = [u.strip() for u in txt.get("1.0", "end").splitlines() if u.strip()]
+        if not urls:
+            return False
+        os.makedirs(out_dir, exist_ok=True)
+        for u in urls:
+            r = Row(u)
+            r.task = Task(u, out_dir, n=n, q=self.q)
+
+            def _run(t=r.task, row=r):
+                try:
+                    t.start()
+                except Exception as e:  # unexpected: surface it to the UI
+                    t.error = str(e)
+                    t.q.put(("failed", t, {"error": str(e)}))
+
+            r.thread = threading.Thread(target=_run, daemon=True)
+            r.item = self.tree.insert("", "end", values=(
+                r.name, "", "", "", "", "", "queued", u))
+            self.rows.append(r)
+        self.status.config(text=f"Added {len(urls)} download(s)")
+        return True
+
+    # ---------- actions ----------
+
+    def _selected(self):
+        sel = self.tree.selection()
+        return [r for r in self.rows if r.item in sel]
+
+    def _pause_sel(self):
+        for r in self._selected():
+            if r.task and r.task.running():
+                r.task.pause()
+                r.status = "paused"
+
+    def _pause_all(self):
+        for r in self.rows:
+            if r.task and r.task.running():
+                r.task.pause()
+                r.status = "paused"
+
+    def _resume_sel(self):
+        for r in self._selected():
+            if r.status == "paused" and r.task:
+                # the original worker thread is blocked on the pause flag;
+                # clearing it resumes it in place
+                r.task.resume()
+                r.status = "downloading"
+
+    def _cancel_sel(self):
+        for r in self._selected():
+            if r.task and (r.task.running() or r.status == "paused"):
+                r.task.cancel()
+                r.status = "canceling"
+        self.status.config(text="Canceling…")
+
+    def _open_selected(self):
+        for r in self._selected():
+            t = r.task
+            if t and t.final_name:
+                final = os.path.join(t.save_dir, t.final_name)
+                if os.path.exists(final):
+                    self._open_path(final)
+
+    @staticmethod
+    def _open_path(p):
+        if os.name == "nt":
+            os.startfile(p)
+        elif "darwin" in os.uname().sysname.lower():
+            os.system(f'open "{p}"')
+        else:
+            os.system(f'xdg-open "{p}" >/dev/null 2>&1 &')
+
+    # ---------- poll loop ----------
+
+    def _n_active(self):
+        return sum(1 for r in self.rows if r.status == "downloading")
+
+    def _poll(self):
+        try:
+            while True:
+                etype, task, kw = self.q.get_nowait()
+                self._on_event(etype, task, kw)
+        except queue.Empty:
+            pass
+        # scheduler: start queued rows while under the concurrency cap
+        if self._n_active() < MAX_ACTIVE:
+            for r in self.rows:
+                if self._n_active() >= MAX_ACTIVE:
+                    break
+                if r.status == "queued" and r.thread is not None:
+                    r.thread.start()
+                    r.status = "downloading"
+        for r in self.rows:
+            self._refresh(r)
+        self._refresh_counts()
+        self.root.after(POLL_MS, self._poll)
+
+    def _on_event(self, etype, task, kw):
+        r = next((x for x in self.rows if x.task is task), None)
+        if r is None:
+            return
+        if etype == "progress":
+            r.hist.append((kw["ts"], kw["bytes"]))
+            while r.hist and kw["ts"] - r.hist[0][0] > HIST:
+                r.hist.popleft()
+        elif etype == "done":
+            r.status = "done"
+            r.hist.clear()
+            self.status.config(text=f"Done: {kw['path']} "
+                                    f"({_human(kw.get('total'))} in {_dur(kw.get('seconds', 0))})")
+        elif etype == "failed":
+            r.status = "failed" if "canceled" not in str(kw.get("error", "")) else "cancelled"
+            r.hist.clear()
+            self.status.config(text=f"Failed: {task.final_name or task.id} ({kw.get('error')})")
+
+    def _refresh(self, r):
+        t = r.task
+        if r.status == "downloading" and t:
+            b = t.progress_bytes()
+            total = t.total
+            vals = [r.name,
+                    _human(total), _human(b),
+                    f"{100 * b / total:.1f}%" if total else "?",
+                    _human(r.speed()) + "/s" if r.speed() > 0 else "—",
+                    _dur((total - b) / r.speed()) if total and b < total and r.speed() > 0 else "—",
+                    "downloading", r.url]
+        elif r.status == "paused":
+            b = t.progress_bytes() if t else 0
+            total = t.total if t else None
+            vals = [r.name, _human(total), _human(b),
+                    f"{100 * b / total:.1f}%" if total else "?", "—", "—",
+                    "paused", r.url]
+        elif r.status == "done":
+            vals = [r.name, _human(t.total), _human(t.total), "100%", "—", "—",
+                    "done ✓", r.url]
+        elif r.status in ("failed", "cancelled"):
+            vals = [r.name, "", "", "", "—", "—",
+                    "failed" if r.status == "failed" else "cancelled", r.url]
+        elif r.status == "canceling":
+            b = t.progress_bytes() if t else 0
+            total = t.total if t else None
+            vals = [r.name, _human(total), _human(b),
+                    f"{100 * b / total:.1f}%" if total else "?", "—", "—",
+                    "canceling…", r.url]
+        else:  # queued
+            vals = [r.name, "", "", "", "—", "—", "queued", r.url]
+        self.tree.item(r.item, values=vals)
+        # move finished/canceled rows to the bottom
+        if r.status in ("done", "failed", "cancelled"):
+            idx = self.tree.index(r.item)
+            if idx != len(self.rows) - 1 and idx > 0:
+                self.tree.move(r.item, "", len(self.rows) - 1)
+
+    def _refresh_counts(self):
+        n_act = sum(1 for r in self.rows if r.status == "downloading")
+        n_que = sum(1 for r in self.rows if r.status == "queued")
+        n_pas = sum(1 for r in self.rows if r.status == "paused")
+        n_don = sum(1 for r in self.rows if r.status in ("done", "failed", "cancelled"))
+        self.lbl_counts.config(
+            text=f"{n_act} active · {n_que} queued · {n_pas} paused · {n_don} finished")
+        sp = sum(r.speed() for r in self.rows if r.status == "downloading")
+        self.lbl_speed.config(text=_human(sp) + "/s")
+
+
+def main():
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
