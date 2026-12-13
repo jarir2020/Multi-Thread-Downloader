@@ -22,16 +22,20 @@ HDR = {"name": "Name", "size": "Size", "done": "Done", "pct": "%",
 # squishes every column proportionally and clips the header text).
 COL_WEIGHTS = {"name": 20, "size": 7, "done": 7, "pct": 5, "speed": 8,
                "eta": 7, "status": 11, "url": 25}
-COL_MINS = {"name": 80, "size": 44, "done": 44, "pct": 34, "speed": 56,
-            "eta": 50, "status": 90, "url": 120}
+COL_MINS = {"name": 80, "size": 60, "done": 60, "pct": 50, "speed": 64,
+            "eta": 56, "status": 90, "url": 120}
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 
 
 def _human(n):
+    """Compact human size: '100 MB', '19.5 MB', '768 KB', '512 B'."""
     n = float(n or 0)
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if n < 1024 or unit == "TB":
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+            s = f"{n:.1f}"
+            if s.endswith(".0"):
+                s = s[:-2]          # 100.0 -> 100, 5.0 -> 5
+            return f"{s} {unit}" if unit != "B" else f"{int(n)} B"
         n /= 1024
 
 
