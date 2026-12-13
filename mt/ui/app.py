@@ -6,7 +6,7 @@ import threading
 import time
 import tkinter as tk
 from collections import deque
-from tkinter import filedialog, ttk
+from tkinter import filedialog, font, ttk
 
 from ..engine import Task
 from ..engine.state import find_by_url, scan_resumable
@@ -24,6 +24,9 @@ COL_WEIGHTS = {"name": 20, "size": 7, "done": 7, "pct": 5, "speed": 8,
                "eta": 7, "status": 11, "url": 25}
 COL_MINS = {"name": 80, "size": 60, "done": 60, "pct": 50, "speed": 64,
             "eta": 56, "status": 90, "url": 120}
+COL_SAMPLES = {"name": "100MB.zip", "size": "100 MB", "done": "18.5 MB",
+               "pct": "100.0%", "speed": "99.9 MB/s", "eta": "0:00:00",
+               "status": "interrupted", "url": "https://example.com/file.zip"}
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
 
 
@@ -74,40 +77,90 @@ class App:
         self.root = root
         self.q = queue.Queue()
         self.rows: list[Row] = []
+        self._top_stacked = None
+        self._last_status_w = 0
+        self._hsb_visible = False
 
         root.title("Multi-Thread Downloader")
-        root.geometry("1220x440")
-        root.minsize(900, 320)
+        self._configure_metrics()
         self._build_ui()
+        self._apply_geometry()
         self._scan_resumable()
         root.after(POLL_MS, self._poll)
 
     # ---------- UI ----------
 
+    def _configure_metrics(self):
+        """Derive Treeview row height and minimum column widths from live font metrics
+        so HiDPI/large system fonts never clip rows, headers, or cell values."""
+        f_def = font.nametofont("TkDefaultFont")
+        f_hdr = font.nametofont("TkHeadingFont")
+        line_h = max(f_def.metrics("linespace"), f_hdr.metrics("linespace"), 16)
+        self._row_h = line_h + max(8, line_h // 4)
+        pad_h = max(14, line_h // 2)
+        self.col_mins = {
+            c: max(
+                COL_MINS[c],
+                f_hdr.measure(HDR[c]) + pad_h,
+                f_def.measure(COL_SAMPLES[c]) + pad_h,
+            )
+            for c in COL_WEIGHTS
+        }
+        style = ttk.Style(self.root)
+        style.configure("Treeview", rowheight=self._row_h)
+        style.configure(
+            "Treeview.Heading",
+            padding=(max(6, line_h // 6), max(4, line_h // 8)),
+        )
+
     def _build_ui(self):
-        top = ttk.Frame(self.root, padding=8)
-        top.pack(fill="x")
-        ttk.Button(top, text="＋ Add URLs…", command=self._add_dialog).pack(side="left")
-        ttk.Button(top, text="Pause All", command=self._pause_all).pack(
+        self._top = ttk.Frame(self.root, padding=8)
+        self._top.pack(side="top", fill="x")
+        self._top.columnconfigure(1, weight=1)
+
+        self._top_btns = ttk.Frame(self._top)
+        ttk.Button(self._top_btns, text="＋ Add URLs…", command=self._add_dialog).pack(side="left")
+        ttk.Button(self._top_btns, text="Pause All", command=self._pause_all).pack(
             side="left", padx=(8, 0))
-        ttk.Button(top, text="Resume All", command=self._resume_all).pack(
+        ttk.Button(self._top_btns, text="Resume All", command=self._resume_all).pack(
             side="left", padx=(8, 0))
-        ttk.Label(top, text="  Downloads:").pack(side="left", padx=(24, 2))
-        self.lbl_counts = ttk.Label(top, text="0 active · 0 queued · 0 paused · 0 done")
+
+        self._top_stats = ttk.Frame(self._top)
+        ttk.Label(self._top_stats, text="Downloads:").pack(side="left", padx=(0, 4))
+        self.lbl_counts = ttk.Label(
+            self._top_stats, text="0 active · 0 queued · 0 paused · 0 finished"
+        )
         self.lbl_counts.pack(side="left")
-        ttk.Label(top, text="  Total speed:").pack(side="left", padx=(24, 2))
-        self.lbl_speed = ttk.Label(top, text="0 B/s")
+        ttk.Label(self._top_stats, text="Total speed:").pack(side="left", padx=(16, 4))
+        self.lbl_speed = ttk.Label(self._top_stats, text="0 B/s")
         self.lbl_speed.pack(side="left")
 
+        self._reflow_top(stacked=False)
+        self._top.bind("<Configure>", lambda e: e.width > 1 and self._on_top_configure(e.width))
+
+        # Pack fixed bottom bars BEFORE the expandable body so shrinking the
+        # window never clips the action buttons or status bar off the bottom.
+        self.status = ttk.Label(self.root, text="Ready", anchor="w", justify="left")
+        self.status.pack(side="bottom", fill="x", padx=8, pady=(0, 8))
+        self.status.bind("<Configure>", self._on_status_configure)
+
+        self._row2 = ttk.Frame(self.root, padding=8)
+        self._row2.pack(side="bottom", fill="x")
+        for txt, cmd in (("Pause", self._pause_sel), ("Resume", self._resume_sel),
+                         ("Cancel", self._cancel_sel)):
+            ttk.Button(self._row2, text=txt, command=cmd).pack(side="left", padx=(0, 8))
+
         body = ttk.Frame(self.root)
-        body.pack(fill="both", expand=True, padx=(8, 0), pady=4)
+        body.pack(side="top", fill="both", expand=True, padx=8, pady=4)
         cols = COLS + ("url",)
-        self.tree = ttk.Treeview(body, columns=cols, show="headings", height=14)
+        self.tree = ttk.Treeview(body, columns=cols, show="headings", height=8)
         for c in cols:
             self.tree.heading(c, text=HDR[c])
-            self.tree.column(c, width=COL_MINS[c], anchor="w")
+            self.tree.column(c, width=self.col_mins[c], minwidth=self.col_mins[c],
+                             anchor="w", stretch=False)
         vsb = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=vsb.set)
+        self._hsb = ttk.Scrollbar(body, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=self._hsb.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         body.rowconfigure(0, weight=1)
@@ -115,41 +168,92 @@ class App:
         # Fit columns to the live window width so headers/cells never clip.
         self.tree.bind("<Configure>", lambda e: e.width > 1 and self._fit_columns())
 
-        row2 = ttk.Frame(self.root, padding=8)
-        row2.pack(fill="x")
-        for txt, cmd in (("Pause", self._pause_sel), ("Resume", self._resume_sel),
-                         ("Cancel", self._cancel_sel)):
-            ttk.Button(row2, text=txt, command=cmd).pack(side="left", padx=(0, 8))
-        self.status = ttk.Label(self.root, text="Ready")
-        self.status.pack(fill="x", padx=8, pady=(0, 8))
-
         self.tree.bind("<Double-1>", lambda e: self._open_selected())
+
+    def _reflow_top(self, stacked: bool):
+        if self._top_stacked is stacked:
+            return
+        self._top_stacked = stacked
+        self._top_btns.grid(row=0, column=0, sticky="w")
+        if stacked:
+            self._top_stats.grid(row=1, column=0, columnspan=2, sticky="w", padx=0, pady=(6, 0))
+        else:
+            self._top_stats.grid(row=0, column=1, columnspan=1, sticky="w", padx=(16, 0), pady=0)
+
+    def _on_top_configure(self, width: int):
+        needed = self._top_btns.winfo_reqwidth() + self._top_stats.winfo_reqwidth() + 32
+        self._reflow_top(width < needed)
+
+    def _on_status_configure(self, event):
+        if event.width > 1 and abs(event.width - self._last_status_w) > 2:
+            self._last_status_w = event.width
+            self.status.configure(wraplength=max(200, event.width - 4))
+
+    def _apply_geometry(self):
+        """Set initial window size and minsize from actual measured widget sizes."""
+        self.root.update_idletasks()
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        btns_w = self._top_btns.winfo_reqwidth()
+        stats_w = self._top_stats.winfo_reqwidth()
+        row2_w = self._row2.winfo_reqwidth()
+        single_top_w = btns_w + stats_w + 48
+        min_w = min(sw - 64, max(btns_w + 32, stats_w + 32, row2_w + 32))
+        bars_h = (
+            self._top.winfo_reqheight()
+            + self._row2.winfo_reqheight()
+            + self.status.winfo_reqheight()
+        )
+        min_h = min(sh - 64, bars_h + self._row_h * 5 + 24)
+        init_w = min(sw - 80, max(single_top_w, sum(self.col_mins.values()) + 40))
+        init_h = min(sh - 80, max(self.root.winfo_reqheight() + 16, min_h + self._row_h * 3))
+        self.root.minsize(min_w, min_h)
+        self.root.geometry(f"{init_w}x{init_h}")
 
     def _fit_columns(self):
         """Size every column to the current window width (weight-proportional,
         with per-column minimums) so header/cell text is never clipped — the
         Treeview would otherwise squish columns when the window is narrow."""
         cols = list(COL_WEIGHTS)
-        available = max(self.tree.winfo_width() - 4, sum(COL_MINS.values()))
+        tree_w = self.tree.winfo_width() - 4
+        min_sum = sum(self.col_mins.values())
+        available = max(tree_w, min_sum)
         total_w = sum(COL_WEIGHTS.values())
-        widths = {c: COL_MINS[c] for c in cols}
-        surplus = available - sum(COL_MINS.values())
+        widths = dict(self.col_mins)
+        surplus = available - min_sum
         if surplus > 0:
             for c in cols:
                 widths[c] += int(surplus * COL_WEIGHTS[c] / total_w)
         for c in cols:
-            self.tree.column(c, width=widths[c])
+            self.tree.column(c, width=widths[c], minwidth=self.col_mins[c])
+        need_hsb = tree_w < min_sum
+        if need_hsb and not self._hsb_visible:
+            self._hsb.grid(row=1, column=0, sticky="ew")
+            self._hsb_visible = True
+        elif not need_hsb and self._hsb_visible:
+            self._hsb.grid_remove()
+            self._hsb_visible = False
 
     def _add_dialog(self):
         d = tk.Toplevel(self.root)
         d.title("Add Downloads")
         d.transient(self.root)
         d.grab_set()
+
+        def add():
+            out = save_dir.get().strip() or DEFAULT_DIR
+            if self._enqueue(txt, out, conns.get()):
+                d.destroy()
+
+        ttk.Button(d, text="Add", command=add).pack(
+            side="bottom", fill="x", padx=12, pady=(0, 12)
+        )
+
         f = ttk.Frame(d, padding=12)
-        f.pack(fill="both", expand=True)
+        f.pack(side="top", fill="both", expand=True)
         ttk.Label(f, text="URLs (one per line):").pack(anchor="w")
-        txt = tk.Text(f, height=5, width=64)
-        txt.pack(fill="x", pady=(4, 10))
+        txt = tk.Text(f, height=5, width=56)
+        txt.pack(fill="both", expand=True, pady=(4, 10))
 
         save_dir = tk.StringVar(value=DEFAULT_DIR)
         ttk.Label(f, text="Save to:").pack(anchor="w")
@@ -174,12 +278,10 @@ class App:
         ttk.Spinbox(crow, from_=1, to=32, textvariable=conns, width=4).pack(
             side="left", padx=(4, 0))
 
-        def add():
-            out = save_dir.get().strip() or DEFAULT_DIR
-            if self._enqueue(txt, out, conns.get()):
-                d.destroy()
-
-        ttk.Button(d, text="Add", command=add).pack(fill="x", padx=12, pady=(0, 12))
+        d.update_idletasks()
+        sw = d.winfo_screenwidth()
+        sh = d.winfo_screenheight()
+        d.minsize(min(sw - 64, d.winfo_reqwidth()), min(sh - 64, d.winfo_reqheight()))
 
     @staticmethod
     def _runner(r):
