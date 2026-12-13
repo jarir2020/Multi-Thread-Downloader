@@ -1,0 +1,60 @@
+# Plan v0.1 — Minimal Download Manager (MVP)
+
+**Goal:** a working desktop app: paste URL → multi-connection download with live progress / speed / ETA → pause, resume, cancel. Downloads survive an app restart.
+
+**Stack (defaults chosen):**
+- Python 3.14, **stdlib only** (`urllib`, `http.client`, `threading`, `sqlite3`-not-used, `tkinter`) — zero install, runs immediately. (Tkinter verified available.)
+- State: one JSON sidecar per download (`<file>.mtdl.json`) next to the `.part` file — self-contained, easy to delete/rename.
+
+## In scope (v0.1)
+
+**Engine**
+1. HTTP/HTTPS download. Probe with a ranged GET to detect `Accept-Ranges` + `Content-Length`.
+2. Split into N segments (default 8, configurable 1–32). Preallocate `<name>.part` (ftruncate); each worker thread seeks into its slice and streams — no separate merge step, finish = rename to final name.
+3. Server without Range support → single-stream download, offset-resume still works.
+4. Pause / resume: per-segment done-offsets persisted to the sidecar on pause, every N seconds, and on exit.
+5. Cancel: stop workers, delete `.part` + sidecar.
+6. Auto-retry (×3, backoff) on connection errors/5xx; timeouts on idle connections.
+7. Queue: max 3 concurrent downloads, rest queued FIFO.
+8. Filename conflict: `name (1).zip`, `name (2).zip`…
+
+**GUI (Tkinter)**
+- Table: name · URL · size · downloaded · % · speed · ETA · status
+- Add URL dialog (one or many URLs per paste), default save dir `~/Downloads`
+- Per-row Pause / Resume / Cancel; bulk pause-all
+- Engine → UI via thread-safe queue, UI polls every 250 ms; speed = 2 s rolling window
+
+**Reliability**
+- On startup: scan save dir for `.part` + sidecar → list as "interrupted, resume?"
+- Detect disk full / permissions → mark failed with a message, don't crash
+- No zombie threads: workers always exit on pause/cancel/completion
+
+## Out of scope (later, per Plan.md sections)
+Browser integration · media/yt-dlp · categories · proxy · themes/tray/i18n · checksums · history DB · CLI · torrent/metalink
+
+## Layout
+```
+mt/
+  main.py        # entry point → GUI
+  cli.py         # M1 smoke test: python -m mt.cli <url>
+  engine/task.py    # DownloadTask state machine (queued→downloading→paused→done/failed)
+  engine/net.py     # ranged GET helper, retry/backoff, range-capability probe
+  engine/segments.py# split + worker pool writing into preallocated .part
+  engine/state.py   # sidecar save/load/verify
+  engine/queue.py   # scheduler (max concurrent = 3)
+  ui/app.py         # Tkinter window, table, add-URL dialog, poll loop
+tests/
+  test_segments.py  # split math, overlap-free, full coverage
+  test_state.py     # sidecar round-trip, resume offsets
+```
+
+## Milestones
+- **M1 — engine + CLI:** `python -m mt.cli <url>` downloads with 8 connections and prints speed; Ctrl-C mid-download, re-run → resumes from saved offsets. Verify with File-List.txt URLs (5 MB → 100 MB).
+- **M2 — GUI:** add URL, live progress/speed/ETA, pause/resume/cancel working on real downloads.
+- **M3 — durability:** queue, startup resume scan, filename conflicts, retry polish.
+
+## Acceptance
+- 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed
+- Kill app mid-download → restart → resume → still byte-exact
+- Non-range server (or forced flag) → single-stream fallback works
+- Pause/resume/cancel never leave zombie threads or corrupt files

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+dltest/
+downloads/
+*.part
+*.mtdl.json
+*.mtdl.json.tmp
