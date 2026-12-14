@@ -151,9 +151,12 @@ def find_by_url(url):
     return None, None
 
 
-def pick_final_name(url, save_dir):
-    """Destination filename, deduped against existing files in save_dir."""
-    base = name_from_url(url)
+def pick_final_name(url, save_dir, preferred=None):
+    """Destination filename, deduped against existing files in save_dir.
+
+    ``preferred`` (e.g. the browser's original filename) is used instead of
+    the URL-derived name when given."""
+    base = preferred or name_from_url(url)
     name, i = base, 1
     while os.path.exists(os.path.join(save_dir, name)):
         stem, dot, ext = base.rpartition(".")

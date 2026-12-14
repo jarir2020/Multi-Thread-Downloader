@@ -100,6 +100,26 @@ folder — Documents / Music / Video / Pictures — with everything else going
 to the Downloads folder. Per-category destination folders can be overridden
 in **Settings… → Category folders**.
 
+## Media (YouTube & co. via yt-dlp)
+
+MTD stays dependency-free, but if **yt-dlp** is on your `PATH`
+(`~/.local/bin/yt-dlp` works; override the binary with `MTD_YTDLP`), links
+to known media hosts (YouTube, youtu.be, Vimeo, TikTok, Twitch,
+SoundCloud, X, Instagram, …) are delegated to it instead of the HTTP
+engine:
+
+- the video is probed for its title (shown in the table row), streamed into
+  the **workdir** — your destination folder never holds partials — and
+  ffmpeg-merged; on completion the file is moved into the destination
+  (category rules still apply).
+- **Pause** terminates yt-dlp (its `.part` is kept), **Resume** re-runs it
+  and it picks up where it stopped; **Cancel** deletes the partial.
+- The Connections window shows it as *media (yt-dlp)* with the ffmpeg
+  merge step.
+- The per-download KB/s cap maps to yt-dlp `--limit-rate`.
+- Without yt-dlp the GUI still lists the URL as a normal download; a media
+  URL then just fetches the HTML page (install yt-dlp for real media).
+
 ## Browser integration
 
 The GUI runs a **localhost-only HTTP bridge** (default port 55510, shown in
@@ -115,6 +135,13 @@ Setup:
 2. Click the extension icon; confirm the port matches “Bridge: port …” in
    the MTD top bar (default 55510). The Test button checks connectivity.
 3. Right-click any link → **Download with MTD**.
+
+**Take over the browser's downloads:** tick **“Take over browser
+downloads”** in the extension's popup. From then on, when the browser
+would start its own download, the extension first checks the MTD bridge
+health (5 s cache) and, if MTD is running, cancels the browser's download
+and hands the URL (with its original filename) to MTD. If MTD is *not*
+running, the browser keeps the download — nothing is lost.
 
 ## Download history
 

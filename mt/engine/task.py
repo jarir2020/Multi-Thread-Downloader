@@ -15,8 +15,9 @@ from .pacer import Pacer
 
 class Task:
     def __init__(self, url, save_dir, n=8, single=False, force_new=False,
-                 q=None, limit_kbps=0):
+                 q=None, limit_kbps=0, name_hint=None):
         self.url = url
+        self.name_hint = name_hint
         self.save_dir = os.path.abspath(save_dir)
         self.n = max(1, int(n))
         self.single = single
@@ -243,7 +244,8 @@ class Task:
             self.parallel_supported = False
 
     def _init_state(self):
-        name = state.pick_final_name(self.url, self.save_dir)
+        name = state.pick_final_name(self.url, self.save_dir,
+                                     preferred=self.name_hint)
         self.final_name = name
         use_single = (self.single or not self.range_ok or self.total is None
                       or not self.parallel_supported)

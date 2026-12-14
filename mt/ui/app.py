@@ -12,6 +12,7 @@ from ..bridge import Bridge, DEFAULT_PORT
 from ..engine import Task, history, settings, categories
 from ..engine import bandwidth
 from ..engine import state as mstate
+from ..engine import media
 from ..engine.state import find_by_url, name_from_url, scan_resumable
 
 MAX_ACTIVE = 3
@@ -131,6 +132,7 @@ class App:
             "save_dir": payload.get("save_dir") or DEFAULT_DIR,
             "connections": int(payload.get("connections") or 8),
             "limit_kbps": int(payload.get("limit_kbps") or 0),
+            "name_hint": payload.get("filename"),
         })
         return {"accepted": True}
 
@@ -409,11 +411,13 @@ class App:
         self.rows.append(r)
         return r
 
-    def _add_urls(self, urls, out_dir, n=8, limit_kbps=0, auto_category=False):
+    def _add_urls(self, urls, out_dir, n=8, limit_kbps=0, auto_category=False,
+                   name_hint=None):
         """Add URL(s) to the table: dedupe against existing rows, adopt any
         interrupted work found in the workdir. When ``auto_category`` is set,
         each URL's destination is chosen by its file's category instead of
-        ``out_dir``. Returns (added, resumed, skipped)."""
+        ``out_dir``. ``name_hint`` (browser's original filename) is preferred
+        over the URL-derived name. Returns (added, resumed, skipped)."""
         overrides = settings.get("category_dirs") or {}
         known = {r.url for r in self.rows}
         added = resumed = skipped = 0
@@ -439,8 +443,13 @@ class App:
             else:
                 dest = out_dir
             os.makedirs(dest, exist_ok=True)
-            self._add_row(u, Task(u, dest, n=n, q=self.q,
-                                   limit_kbps=limit_kbps), "queued")
+            if media.is_media_url(u) and media.available():
+                t = media.MediaTask(u, dest, n=n, q=self.q,
+                                    limit_kbps=limit_kbps)
+            else:
+                t = Task(u, dest, n=n, q=self.q, limit_kbps=limit_kbps,
+                         name_hint=name_hint)
+            self._add_row(u, t, "queued")
             added += 1
         return added, resumed, skipped
 
@@ -642,14 +651,20 @@ class App:
         f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
 
-        mode_txt = (f"{task.connections_used} parallel connection(s)"
-                    if task.mode == "segments" else "single connection")
-        range_txt = ("range/resume: yes" if task.range_ok
-                     else "range/resume: NO — restarts from 0 if interrupted")
-        parallel_txt = ""
-        if task.parallel_supported is False and task.mode == "single":
-            parallel_txt = "   ·   server rejected parallel ranges"
-        note = ttk.Label(f, text=f"{mode_txt}   ·   {range_txt}{parallel_txt}", anchor="w")
+        def note_text(task):
+            if task.mode == "media":
+                return ("media (yt-dlp)   ·   resume via yt-dlp partial   ·   "
+                        "ffmpeg merge of video+audio")
+            mode_txt = (f"{task.connections_used} parallel connection(s)"
+                        if task.mode == "segments" else "single connection")
+            range_txt = ("range/resume: yes" if task.range_ok
+                         else "range/resume: NO — restarts from 0 if interrupted")
+            parallel_txt = ("   ·   server rejected parallel ranges"
+                            if task.parallel_supported is False and task.mode == "single"
+                            else "")
+            return f"{mode_txt}   ·   {range_txt}{parallel_txt}"
+
+        note = ttk.Label(f, text=note_text(task), anchor="w")
         note.pack(fill="x", anchor="w", pady=(0, 6))
 
         cols = ("conn", "range", "prog", "pct", "speed", "state")
@@ -673,14 +688,7 @@ class App:
         def refresh():
             if not w.winfo_exists():
                 return
-            mode_txt = (f"{task.connections_used} parallel connection(s)"
-                        if task.mode == "segments" else "single connection")
-            range_txt = ("range/resume: yes" if task.range_ok
-                         else "range/resume: NO — restarts from 0 if interrupted")
-            parallel_txt = ("   ·   server rejected parallel ranges"
-                            if task.parallel_supported is False and task.mode == "single"
-                            else "")
-            note.config(text=f"{mode_txt}   ·   {range_txt}{parallel_txt}")
+            note.config(text=note_text(task))
             conns = task.connections_view()
             tv.delete(*tv.get_children())
             for c in conns:
@@ -694,13 +702,21 @@ class App:
             mv = task.merge_view()
             dest = (os.path.join(task.save_dir, mv["dest"])
                     if mv["dest"] else task.save_dir)
-            merge_lbl.config(text={
-                "pending": f"Combine & move: waiting for all connections → "
-                           f"{mv['dest'] or '…'}",
-                "merging": f"Combine & move: assembling final file → {mv['dest']} …",
-                "done": f"Combine & move: complete ✓  →  {dest}",
-                "canceled": "Combine & move: canceled",
-            }[mv["state"]])
+            if task.mode == "media":
+                merge_lbl.config(text={
+                    "pending": f"yt-dlp streaming + ffmpeg merge → {mv['dest'] or '…'}",
+                    "merging": f"ffmpeg merging video + audio → {mv['dest']} …",
+                    "done": f"Media download complete ✓  →  {dest}",
+                    "canceled": "Media download canceled",
+                }[mv["state"]])
+            else:
+                merge_lbl.config(text={
+                    "pending": f"Combine & move: waiting for all connections → "
+                               f"{mv['dest'] or '…'}",
+                    "merging": f"Combine & move: assembling final file → {mv['dest']} …",
+                    "done": f"Combine & move: complete ✓  →  {dest}",
+                    "canceled": "Combine & move: canceled",
+                }[mv["state"]])
             try:
                 w.after(500, refresh)
             except tk.TclError:
@@ -932,7 +948,8 @@ class App:
             while True:
                 req = self._bridge_q.get_nowait()
                 self._add_urls([req["url"]], req["save_dir"], req["connections"],
-                               req["limit_kbps"], auto_category=False)
+                               req["limit_kbps"], auto_category=False,
+                               name_hint=req.get("name_hint"))
         except queue.Empty:
             pass
         try:
@@ -962,6 +979,14 @@ class App:
         if r is None:
             return
         if etype == "start":
+            # Media tasks resolve their (title) final name only at start:
+            # refresh the row's display name.
+            if task.mode == "media" and kw.get("final_name") and r.name != kw["final_name"]:
+                r.name = kw["final_name"]
+                try:
+                    self.tree.set(r.item, "name", r.name)
+                except (tk.TclError, ValueError):
+                    pass
             # Surface whether this server allows resuming (HTTP Range).
             if task.total is not None and not task.range_ok:
                 self.status.config(

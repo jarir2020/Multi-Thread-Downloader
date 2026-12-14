@@ -53,6 +53,15 @@ class TestSidecar(_WorkdirCase):
         open(os.path.join(self.dir, "f (1).zip"), "w").close()
         self.assertEqual(state.pick_final_name(url, self.dir), "f (2).zip")
 
+    def test_pick_preferred_name(self):
+        url = "https://x.com/dl?id=9"
+        # a browser-supplied filename is used instead of the URL-derived one
+        self.assertEqual(state.pick_final_name(url, self.dir, preferred="a.pdf"),
+                         "a.pdf")
+        open(os.path.join(self.dir, "a.pdf"), "w").close()
+        self.assertEqual(state.pick_final_name(url, self.dir, preferred="a.pdf"),
+                         "a (1).pdf")
+
     def test_find_by_url(self):
         st = state.new_state("https://x.com/f.zip", "https://x.com/f.zip", 100,
                              True, "f.zip", 4, "segments", "tok2", self.dir)
