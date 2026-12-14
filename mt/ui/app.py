@@ -14,25 +14,36 @@ from ..engine import bandwidth
 from ..engine import state as mstate
 from ..engine import media
 from ..engine.state import find_by_url, name_from_url, scan_resumable
+from .. import i18n
 from . import theme as theme_mod
 
 MAX_ACTIVE = 3
 HIST = 3.0  # seconds of history kept for speed/ETA
 POLL_MS = 250
 
-COLS = ("name", "size", "done", "pct", "speed", "eta", "status")
-HDR = {"name": "Name", "size": "Size", "done": "Done", "pct": "%",
-       "speed": "Speed", "eta": "ETA", "status": "Status", "url": "URL"}
+COLS = ("icon", "name", "size", "done", "pct", "speed", "eta", "status")
+HDR = {"icon": "", "name": "Name", "size": "Size", "done": "Done",
+       "pct": "%", "speed": "Speed", "eta": "ETA", "status": "Status",
+       "url": "URL"}
 # Columns are always fitted to the window width (Tk Treeview otherwise
 # squishes every column proportionally and clips the header text).
-COL_WEIGHTS = {"name": 20, "size": 7, "done": 7, "pct": 5, "speed": 8,
-               "eta": 7, "status": 11, "url": 25}
-COL_MINS = {"name": 80, "size": 60, "done": 60, "pct": 50, "speed": 64,
-            "eta": 56, "status": 90, "url": 120}
+COL_WEIGHTS = {"icon": 0, "name": 20, "size": 7, "done": 7, "pct": 5,
+               "speed": 8, "eta": 7, "status": 11, "url": 25}
+COL_MINS = {"icon": 30, "name": 80, "size": 60, "done": 60, "pct": 50,
+            "speed": 64, "eta": 56, "status": 90, "url": 120}
 COL_SAMPLES = {"name": "100MB.zip", "size": "100 MB", "done": "18.5 MB",
                "pct": "100.0%", "speed": "99.9 MB/s", "eta": "0:00:00",
                "status": "interrupted", "url": "https://example.com/file.zip"}
+# Per-file-type icon glyphs (rendered in the narrow leading column).
+GLYPHS = {"documents": "📄", "music": "🎵", "video": "🎬",
+          "pictures": "🖼", "other": "⬇"}
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+def _glyph(name):
+    """Icon glyph for a filename, by category (falls back to the generic one)."""
+    from ..engine import categories
+    return GLYPHS.get(categories.category_of(name), GLYPHS["other"])
 
 
 def _human(n):
@@ -210,8 +221,8 @@ class App:
         self.col_mins = {
             c: max(
                 COL_MINS[c],
-                f_hdr.measure(HDR[c]) + pad_h,
-                f_def.measure(COL_SAMPLES[c]) + pad_h,
+                f_hdr.measure(HDR.get(c, "")) + pad_h,
+                f_def.measure(COL_SAMPLES.get(c, "")) + pad_h,
             )
             for c in COL_WEIGHTS
         }
@@ -228,14 +239,15 @@ class App:
         self._top.columnconfigure(1, weight=1)
 
         self._top_btns = ttk.Frame(self._top)
-        ttk.Button(self._top_btns, text="＋ Add URLs…", command=self._add_dialog).pack(side="left")
-        ttk.Button(self._top_btns, text="Pause All", command=self._pause_all).pack(
-            side="left", padx=(8, 0))
-        ttk.Button(self._top_btns, text="Resume All", command=self._resume_all).pack(
-            side="left", padx=(8, 0))
-        ttk.Button(self._top_btns, text="History…",
+        ttk.Button(self._top_btns, text=f"＋ {i18n.tr('Add URLs')}…",
+                   command=self._add_dialog).pack(side="left")
+        ttk.Button(self._top_btns, text=i18n.tr("Pause All"),
+                   command=self._pause_all).pack(side="left", padx=(8, 0))
+        ttk.Button(self._top_btns, text=i18n.tr("Resume All"),
+                   command=self._resume_all).pack(side="left", padx=(8, 0))
+        ttk.Button(self._top_btns, text=f"{i18n.tr('History')}…",
                    command=self._history_window).pack(side="left", padx=(8, 0))
-        ttk.Button(self._top_btns, text="Settings…",
+        ttk.Button(self._top_btns, text=f"{i18n.tr('Settings')}…",
                    command=self._settings_dialog).pack(side="left", padx=(8, 0))
 
         self._top_stats = ttk.Frame(self._top)
@@ -268,12 +280,13 @@ class App:
 
         self._row2 = ttk.Frame(self.root, padding=8)
         self._row2.pack(side="bottom", fill="x")
-        for txt, cmd in (("Pause", self._pause_sel), ("Resume", self._resume_sel),
+        for key, cmd in (("Pause", self._pause_sel), ("Resume", self._resume_sel),
                          ("Cancel", self._cancel_sel)):
-            ttk.Button(self._row2, text=txt, command=cmd).pack(side="left", padx=(0, 8))
-        ttk.Button(self._row2, text="Delete…",
+            ttk.Button(self._row2, text=i18n.tr(key), command=cmd).pack(
+                side="left", padx=(0, 8))
+        ttk.Button(self._row2, text=f"{i18n.tr('Delete')}…",
                    command=self._delete_dialog).pack(side="left", padx=(8, 0))
-        ttk.Button(self._row2, text="Connections…",
+        ttk.Button(self._row2, text=f"{i18n.tr('Connections')}…",
                    command=self._connections_window).pack(side="left", padx=(8, 0))
 
         body = ttk.Frame(self.root)
@@ -479,7 +492,7 @@ class App:
         b = task.progress_bytes()
         total = task.total
         r.item = self.tree.insert("", "end", values=(
-            r.name, _human(total), _human(b),
+            _glyph(r.name), r.name, _human(total), _human(b),
             f"{100 * b / total:.1f}%" if total else "?",
             "—", "—", status, url))
         r.status = status
@@ -861,6 +874,21 @@ class App:
         c2t = tk.BooleanVar(value=bool(settings.get("close_to_tray", False)))
         ttk.Checkbutton(ainner, text="Keep running in tray when the window closes",
                         variable=c2t).pack(anchor="w")
+        lang_row = ttk.Frame(ainner)
+        lang_row.pack(anchor="w", pady=(6, 0))
+        lang_codes = i18n.languages()
+        lang_names = [i18n.native_names().get(c, c) for c in lang_codes]
+        lang_var = tk.StringVar(value=lang_names[lang_codes.index(i18n.current())])
+        ttk.Label(lang_row, text=i18n.tr("Language") + ":").pack(side="left")
+        ttk.Combobox(lang_row, textvariable=lang_var,
+                     values=lang_names, state="readonly",
+                     width=14).pack(side="left", padx=(4, 0))
+
+        def _lang_code():
+            try:
+                return lang_codes[lang_names.index(lang_var.get())]
+            except (ValueError, IndexError):
+                return "en"
 
         # --- categories ---
         csec = ttk.LabelFrame(f, text="Category folders")
@@ -922,10 +950,12 @@ class App:
                 "proxy": proxy_var.get().strip(),
                 "theme": self._theme_var.get(),
                 "close_to_tray": bool(c2t.get()),
+                "language": _lang_code(),
             })
             from ..engine import net as _net
             _net.set_proxy(proxy_var.get().strip())
             self._set_theme(self._theme_var.get())
+            i18n.set_language(_lang_code())   # relabels on next open
 
             was_enabled = self.bridge is not None
             new_enabled = bool(br_en.get())
@@ -1167,10 +1197,11 @@ class App:
 
     def _refresh(self, r):
         t = r.task
+        ic = _glyph(r.name)
         if r.status == "downloading" and t:
             b = t.progress_bytes()
             total = t.total
-            vals = [r.name,
+            vals = [ic, r.name,
                     _human(total), _human(b),
                     f"{100 * b / total:.1f}%" if total else "?",
                     _human(r.speed()) + "/s" if r.speed() > 0 else "—",
@@ -1179,23 +1210,23 @@ class App:
         elif r.status in ("paused", "interrupted"):
             b = t.progress_bytes() if t else 0
             total = t.total if t else None
-            vals = [r.name, _human(total), _human(b),
+            vals = [ic, r.name, _human(total), _human(b),
                     f"{100 * b / total:.1f}%" if total else "?", "—", "—",
                     "interrupted" if r.status == "interrupted" else "paused", r.url]
         elif r.status == "done":
-            vals = [r.name, _human(t.total), _human(t.total), "100%", "—", "—",
+            vals = [ic, r.name, _human(t.total), _human(t.total), "100%", "—", "—",
                     "done ✓", r.url]
         elif r.status in ("failed", "cancelled"):
-            vals = [r.name, "", "", "", "—", "—",
+            vals = [ic, r.name, "", "", "", "—", "—",
                     "failed" if r.status == "failed" else "cancelled", r.url]
         elif r.status == "canceling":
             b = t.progress_bytes() if t else 0
             total = t.total if t else None
-            vals = [r.name, _human(total), _human(b),
+            vals = [ic, r.name, _human(total), _human(b),
                     f"{100 * b / total:.1f}%" if total else "?", "—", "—",
                     "canceling…", r.url]
         else:  # queued
-            vals = [r.name, "", "", "", "—", "—", "queued", r.url]
+            vals = [ic, r.name, "", "", "", "—", "—", "queued", r.url]
         self.tree.item(r.item, values=vals)
         # move finished/canceled rows to the bottom
         if r.status in ("done", "failed", "cancelled"):

@@ -64,6 +64,18 @@ class TestTheme(unittest.TestCase):
         self.assertEqual(
             theme.category_tag("a.pdf"), "cat_" + categories.category_of("a.pdf"))
 
+    def test_icon_column_present_with_glyphs(self):
+        import mt.ui.app as A
+        self.assertIn("icon", A.COLS)
+        self.assertIn("icon", A.COL_MINS)
+        d = os.environ.get("MTD_DATA_DIR") or self.d
+        self.app._add_urls(["https://x/v.mp4", "https://x/m.mp3",
+                             "https://x/doc.pdf"], d, 4)
+        glyphs = [self.app.tree.item(r.item, "values")[0] for r in self.app.rows]
+        self.assertEqual(glyphs[0], A.GLYPHS["video"])
+        self.assertEqual(glyphs[1], A.GLYPHS["music"])
+        self.assertEqual(glyphs[2], A.GLYPHS["documents"])
+
 
 def tempfile_dir():
     import tempfile

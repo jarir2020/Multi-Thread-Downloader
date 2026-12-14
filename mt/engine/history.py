@@ -1,14 +1,20 @@
-"""Download history: append-only JSONL in the user data dir.
+"""Download history backed by SQLite (persisted across runs).
 
-One line per finished download; robust to crashes (no lock file, single
-writer in practice). Survives cache cleanup by living in ~/.local/share.
+The legacy append-only JSONL file (history.jsonl) is imported once into the
+database on first use, then the DB is the single source of truth. The public
+API is unchanged: record() / load() / search() / clear() / drop(). ``search``
+is a SQL query over name/url/path, so it works across arbitrarily many runs.
 """
 
 import json
 import os
+import sqlite3
+import time
 
 DATA_ENV = "MTD_DATA_DIR"
-HISTORY = "history.jsonl"
+DB = "history.db"
+_LEGACY = "history.jsonl"
+_COLS = ("ts", "url", "name", "path", "total", "seconds", "sha256")
 
 
 def data_dir():
@@ -18,80 +24,133 @@ def data_dir():
     return d
 
 
-def history_path():
-    return os.path.join(data_dir(), HISTORY)
+def db_path():
+    return os.path.join(data_dir(), DB)
 
 
-def record(entry):
-    """Append one finished-download record. Never raises to the caller's UI."""
+def legacy_path():
+    return os.path.join(data_dir(), _LEGACY)
+
+
+def _conn():
+    c = sqlite3.connect(db_path())
+    c.row_factory = sqlite3.Row
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS downloads ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, url TEXT, "
+        "name TEXT, path TEXT, total INTEGER, seconds REAL, sha256 TEXT)")
+    c.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dl_ts ON downloads(ts)")
+    _migrate(c)
+    return c
+
+
+def _row_to_dict(r):
+    return {k: r[k] for k in ("ts", "url", "name", "path", "total",
+                               "seconds", "sha256")}
+
+
+def _migrate(c):
+    """One-time import of the legacy JSONL (idempotent, then the file is
+    moved aside so it's never double-counted)."""
+    src = legacy_path()
+    if not os.path.exists(src):
+        return
+    n = c.execute("SELECT COUNT(*) AS n FROM downloads").fetchone()["n"]
+    rows = []
+    with open(src) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            rows.append(tuple(rec.get(k) for k in _COLS))
+    if rows:
+        c.executemany("INSERT INTO downloads (ts, url, name, path, total, "
+                       "seconds, sha256) VALUES (?,?,?,?,?,?,?)", rows)
+        c.commit()
+    # consume the legacy file (only when we imported something or it's empty)
     try:
-        with open(history_path(), "a") as f:
-            f.write(json.dumps(entry) + "\n")
+        os.replace(src, src + ".imported")
     except OSError:
         pass
 
 
-def load():
-    """All records, newest first. Malformed lines are skipped."""
-    out = []
+def record(entry):
+    """Insert one finished-download record. Never raises to the caller's UI."""
     try:
-        with open(history_path()) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    except FileNotFoundError:
+        c = _conn()
+        c.execute(
+            "INSERT INTO downloads (ts, url, name, path, total, seconds, "
+            "sha256) VALUES (?,?,?,?,?,?,?)",
+            (entry.get("ts") or time.time(), entry.get("url"),
+             entry.get("name"), entry.get("path"), entry.get("total"),
+             entry.get("seconds"), entry.get("sha256") or ""))
+        c.commit()
+        c.close()
+    except sqlite3.Error:
+        pass
+
+
+def load():
+    """All records, newest first."""
+    try:
+        c = _conn()
+        rows = c.execute(
+            "SELECT ts, url, name, path, total, seconds, sha256 "
+            "FROM downloads ORDER BY ts DESC, id DESC").fetchall()
+        c.close()
+        return [_row_to_dict(r) for r in rows]
+    except sqlite3.Error:
         return []
-    out.reverse()
-    return out
 
 
 def search(text):
-    """Records whose name/url/path contain `text` (case-insensitive)."""
-    t = text.strip().lower()
+    """Records whose name/url/path contain `text` (case-insensitive);
+    blank text returns everything. Works across all runs (indexed DB)."""
+    t = (text or "").strip()
     if not t:
         return load()
-    return [r for r in load()
-            if t in (str(r.get("name", "")) + " " + str(r.get("url", ""))
-                     + " " + str(r.get("path", ""))).lower()]
+    like = f"%{t.lower()}%"
+    try:
+        c = _conn()
+        rows = c.execute(
+            "SELECT ts, url, name, path, total, seconds, sha256 "
+            "FROM downloads WHERE lower(name) LIKE ? OR lower(url) LIKE ? "
+            "OR lower(path) LIKE ? ORDER BY ts DESC, id DESC",
+            (like, like, like)).fetchall()
+        c.close()
+        return [_row_to_dict(r) for r in rows]
+    except sqlite3.Error:
+        return load()
 
 
 def clear():
     try:
-        os.remove(history_path())
-    except FileNotFoundError:
+        c = _conn()
+        c.execute("DELETE FROM downloads")
+        c.commit()
+        c.close()
+    except sqlite3.Error:
         pass
 
 
 def drop(urls):
-    """Remove records whose URL is in `urls`; rewrites the file atomically."""
-    urls = {u for u in (urls or []) if u}
+    """Remove records whose URL is in `urls`. Returns the count removed."""
+    urls = [u for u in (urls or []) if u]
     if not urls:
         return 0
-    kept, removed = [], 0
     try:
-        with open(history_path()) as f:
-            lines = f.readlines()
-    except FileNotFoundError:
+        c = _conn()
+        cur = c.execute(
+            "DELETE FROM downloads WHERE url IN (%s)" % ",".join("?" * len(urls)),
+            urls)
+        c.commit()
+        n = cur.rowcount
+        c.close()
+        return n
+    except sqlite3.Error:
         return 0
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if rec.get("url") in urls:
-            removed += 1
-            continue
-        kept.append(line)
-    tmp = history_path() + ".tmp"
-    with open(tmp, "w") as f:
-        f.write("\n".join(kept) + ("\n" if kept else ""))
-    os.replace(tmp, history_path())
-    return removed

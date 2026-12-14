@@ -53,6 +53,7 @@ class TestUiLayout(_AppBase):
             "",
             "end",
             values=(
+                "🎬",
                 "100MB.zip",
                 "100 MB",
                 "18.5 MB",

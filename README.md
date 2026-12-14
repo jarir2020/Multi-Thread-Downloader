@@ -181,11 +181,28 @@ running, the browser keeps the download — nothing is lost.
 
 ## Download history
 
-Finished downloads are appended to `~/.local/share/mtd/history.jsonl`
-(override with `MTD_DATA_DIR`). The **History…** button opens a searchable
-list (name, date, size, duration, average speed, save path) with **Retry**
-(re-adds the URL, respecting de-duplication), **Open file / Open folder**,
-and **Clear**.
+Finished downloads are recorded in a **SQLite database**
+(`~/.local/share/mtd/history.db`, override with `MTD_DATA_DIR`), so history
+persists and stays searchable across any number of runs — the legacy
+`history.jsonl` is imported automatically on first use. The **History…**
+button opens the searchable list (name, date, size, duration, average
+speed, SHA-256, save path) with a text query over name/URL/path, plus
+**Retry** (re-adds the URL, respecting de-duplication), **Open file /
+Open folder**, and **Clear**.
+
+## Per-file icons
+
+Each table row carries a leading **icon column** with a glyph for its file
+type — 🎬 video, 🎵 music, 📄 documents, 🖼️ pictures, ⬇ everything
+else (the same categories as the folder routing). In dark/contrast themes
+the name text is tinted to match, so a busy table stays scannable.
+
+## Languages (i18n)
+
+**Settings… → Appearance → Language** picks the UI language (English,
+Español, Français, Deutsch, العربية). The choice persists; unknown strings
+fall back to English, so partial catalogs never leave blanks. Add your own
+catalog in `mt/i18n.py` (source strings are the English labels).
 
 ## Tests
 

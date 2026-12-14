@@ -73,6 +73,10 @@ tests/
 - **0.3.3:** system-tray icon (D-Bus StatusNotifierItem, show/hide +
   pause/resume/quit menu, live tooltip, optional minimize-to-tray),
   light/dark/high-contrast themes with per-category row tints.
+- **0.3.4:** SQLite history DB (auto-migrates the legacy JSONL; indexed
+  cross-run search), per-file icon column (category glyphs in the table),
+  i18n framework (Settings language picker; English is the source
+  language, so default behaviour is unchanged).
 
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed

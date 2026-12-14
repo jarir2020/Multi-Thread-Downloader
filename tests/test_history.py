@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -40,6 +41,33 @@ class TestHistory(unittest.TestCase):
         history.record(self._rec("a", "http://x/a"))
         history.clear()
         self.assertEqual(history.load(), [])
+
+    def test_drop_by_url(self):
+        history.record(self._rec("a", "http://x/a"))
+        history.record(self._rec("b", "http://x/b"))
+        self.assertEqual(history.drop(["http://x/a"]), 1)
+        self.assertEqual([r["name"] for r in history.load()], ["b"])
+        self.assertEqual(history.drop(["http://x/none"]), 0)
+
+    def test_persists_across_connections(self):
+        history.record(self._rec("a", "http://x/a"))
+        # a fresh process would open a fresh connection; simulate that the
+        # on-disk file is the source of truth
+        self.assertTrue(os.path.exists(history.db_path()))
+        self.assertEqual(history.load()[0]["name"], "a")
+
+    def test_migrates_legacy_jsonl(self):
+        legacy = history.legacy_path()
+        with open(legacy, "w") as f:
+            f.write(json.dumps(self._rec("old", "http://x/old")) + "\n")
+            f.write(json.dumps(self._rec("older", "http://x/older")) + "\n")
+        recs = history.load()          # first access triggers migration
+        self.assertEqual(sorted(r["name"] for r in recs),
+                         ["old", "older"])
+        # legacy file consumed, so it is never double-counted
+        history.record(self._rec("old", "http://x/old"))
+        self.assertEqual(len([r for r in history.load() if r["name"] == "old"]), 2)
+        self.assertFalse(os.path.exists(legacy))
 
 
 if __name__ == "__main__":
