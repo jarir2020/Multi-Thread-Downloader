@@ -9,6 +9,7 @@ from collections import deque
 from tkinter import filedialog, font, ttk
 
 from ..engine import Task, history
+from ..engine import bandwidth
 from ..engine.state import find_by_url, scan_resumable
 
 MAX_ACTIVE = 3
@@ -82,6 +83,8 @@ class App:
         self._hsb_visible = False
 
         root.title("Multi-Thread Downloader")
+        # Apply the persisted global bandwidth cap before any download starts.
+        bandwidth.set_global_limit_kbps(bandwidth.load_persisted(), persist=False)
         self._configure_metrics()
         self._build_ui()
         self._apply_geometry()
@@ -126,6 +129,8 @@ class App:
             side="left", padx=(8, 0))
         ttk.Button(self._top_btns, text="History…",
                    command=self._history_window).pack(side="left", padx=(8, 0))
+        ttk.Button(self._top_btns, text="Settings…",
+                   command=self._settings_dialog).pack(side="left", padx=(8, 0))
 
         self._top_stats = ttk.Frame(self._top)
         ttk.Label(self._top_stats, text="Downloads:").pack(side="left", padx=(0, 4))
@@ -136,6 +141,12 @@ class App:
         ttk.Label(self._top_stats, text="Total speed:").pack(side="left", padx=(16, 4))
         self.lbl_speed = ttk.Label(self._top_stats, text="0 B/s")
         self.lbl_speed.pack(side="left")
+        ttk.Label(self._top_stats, text="Global cap:").pack(side="left", padx=(16, 4))
+        self.lbl_global = ttk.Label(
+            self._top_stats,
+            text=("unlimited" if bandwidth.get_global_limit_kbps() == 0
+                  else f"{bandwidth.get_global_limit_kbps()} KB/s"))
+        self.lbl_global.pack(side="left")
 
         self._reflow_top(stacked=False)
         self._top.bind("<Configure>", lambda e: e.width > 1 and self._on_top_configure(e.width))
@@ -562,6 +573,42 @@ class App:
 
         refresh()
         return w
+
+    # ---------- settings ----------
+
+    def _settings_dialog(self):
+        d = tk.Toplevel(self.root)
+        d.title("Settings")
+        d.transient(self.root)
+        d.grab_set()
+        f = ttk.Frame(d, padding=14)
+        f.pack(fill="both", expand=True)
+
+        cur = bandwidth.get_global_limit_kbps()
+        glbl = tk.StringVar(value=str(cur) if cur else "")
+        ttk.Label(f, text="Global bandwidth limit (KB/s):").pack(anchor="w")
+        row = ttk.Frame(f)
+        row.pack(anchor="w", pady=(4, 6))
+        ttk.Entry(row, textvariable=glbl, width=10).pack(side="left")
+        ttk.Label(row, text="blank = unlimited (applies to all downloads at once)").pack(
+            side="left", padx=(8, 0))
+
+        def save():
+            raw = glbl.get().strip()
+            try:
+                kbps = int(raw) if raw else 0
+            except ValueError:
+                kbps = cur
+            bandwidth.set_global_limit_kbps(kbps)
+            self.lbl_global.config(
+                text=("unlimited" if kbps == 0 else f"{kbps} KB/s"))
+            self.status.config(
+                text=("Global bandwidth limit set to unlimited" if kbps == 0
+                      else f"Global bandwidth limit set to {kbps} KB/s"))
+            d.destroy()
+
+        ttk.Button(d, text="Save", command=save).pack(
+            side="bottom", fill="x", padx=14, pady=(0, 12))
 
     # ---------- history ----------
 

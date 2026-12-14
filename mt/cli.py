@@ -10,6 +10,7 @@ import sys
 import time
 
 from .engine import Task, DownloadError
+from .engine import bandwidth
 
 HOME_DL = os.path.join(os.path.expanduser("~"), "Downloads")
 
@@ -126,6 +127,9 @@ def main(argv=None):
     ap.add_argument("--force-new", action="store_true", help="never resume, new filename")
     ap.add_argument("--limit-kbps", type=int, default=0,
                     help="per-download speed limit in KB/s (0 = unlimited)")
+    ap.add_argument("--global-kbps", type=int, default=0,
+                    help="global bandwidth limit across all downloads in KB/s "
+                         "(0 = unlimited)")
     args = ap.parse_args(argv)
 
     ctrl = [0]  # Ctrl-C count
@@ -141,6 +145,8 @@ def main(argv=None):
     signal.signal(signal.SIGINT, on_sigint)
 
     os.makedirs(args.out, exist_ok=True)
+    if args.global_kbps:
+        bandwidth.set_global_limit_kbps(args.global_kbps, persist=False)
     all_ok = True
     for url in args.urls:
         task = Task(url, args.out, n=args.connections,

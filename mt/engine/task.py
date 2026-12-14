@@ -9,6 +9,7 @@ import uuid
 import queue as _queue
 
 from . import net, slices, state
+from . import bandwidth
 from .pacer import Pacer
 
 
@@ -272,6 +273,13 @@ class Task:
             st["t"] = now
             st["base"] = st["bytes"]
 
+    def _pace(self, nb):
+        """Sleep the time needed to honour BOTH this download's cap and the
+        global (all-downloads) cap, in one cooperative (pausable) sleep."""
+        w = max(self.pacer.compute_wait(nb), bandwidth.throttle(nb))
+        if w > 0:
+            Pacer.cooperative_sleep(w, self)
+
     def _adopt_state(self, st):
         self.token = st["token"]
         if st.get("save_dir"):
@@ -331,7 +339,7 @@ class Task:
                     self.offsets[i] = off   # live progress, not just at slice end
                     self._bump()
                     self._note_slice(i, len(data))
-                    self.pacer.account(len(data), self)
+                    self._pace(len(data))
                 self.offsets[i] = off
                 self._persist()
                 if off > end:
@@ -386,7 +394,7 @@ class Task:
                         self._single_off = off   # live progress
                         self._bump()
                         self._note_slice(0, len(data))
-                        self.pacer.account(len(data), self)
+                        self._pace(len(data))
                     self._single_off = off
                     self._persist()
                     if off > end:
@@ -416,7 +424,7 @@ class Task:
                             self._single_off = off   # live progress
                             self._bump()
                             self._note_slice(0, len(data))
-                            self.pacer.account(len(data), self)
+                            self._pace(len(data))
                     self._single_off = off
                     self._persist()
                     if off >= end:

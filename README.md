@@ -63,8 +63,17 @@ resumes the existing download instead of starting a second one.
 
 Add a **Speed limit (KB/s)** in the Add-URLs dialog (blank = unlimited). The
 cap is enforced per download across all of its connections with a smooth
-token-bucket pacer, so `mt-cli URL --limit-kbps 2048` or the GUI both hold
+leaky-bucket pacer, so `mt-cli URL --limit-kbps 2048` or the GUI both hold
 the transfer to roughly that rate.
+
+## Global bandwidth limit
+
+**Settings… → Global bandwidth limit** caps the *combined* throughput of all
+simultaneous downloads (blank = unlimited). It is enforced by a single
+shared leaky bucket that every worker consults alongside its per-download
+cap, so two 500 KB/s downloads can't together blow past a 600 KB/s global
+cap. The choice is persisted in `~/.local/share/mtd/settings.json` and shown
+in the top bar ("Global cap: …"). CLI: `mt-cli URL --global-kbps 512`.
 
 ## Download history
 

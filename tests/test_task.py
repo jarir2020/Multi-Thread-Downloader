@@ -10,6 +10,7 @@ from unittest import mock
 
 from mt.engine import Task
 from mt.engine import net
+from mt.engine import bandwidth
 from mt.engine import state as mstate
 
 SIZE = 16 << 20        # 16 MiB
@@ -102,9 +103,26 @@ class TestTask(unittest.TestCase):
 
     def tearDown(self):
         self._patcher.stop()
+        bandwidth.set_global_limit_kbps(0, persist=False)   # never leak a cap
 
     def expected(self, d):
         return open(os.path.join(d, "f.bin"), "rb").read()
+
+    def test_global_limit_throttles_download(self):
+        """A 2 MiB/s GLOBAL cap must dominate a 16 MiB transfer on a fast
+        localhost, even with the per-download limit unset."""
+        bandwidth.set_global_limit_kbps(2 * 1024, persist=False)  # 2 MiB/s
+        d = tempfile.mkdtemp()
+        t = Task(self.url, d, n=2, force_new=True)  # per-task limit = 0
+        th = threading.Thread(target=t.start, daemon=True)
+        t0 = time.time()
+        th.start()
+        th.join(timeout=120)
+        dur = time.time() - t0
+        self.assertFalse(th.is_alive(), "throttled download did not finish")
+        self.assertGreaterEqual(dur, 6.5,
+                                f"global cap not enforced (finished in {dur:.1f} s)")
+        self.assertEqual(self.expected(d), content(0, SIZE))
 
     def test_full_download(self):
         d = tempfile.mkdtemp()
