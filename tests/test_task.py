@@ -126,6 +126,36 @@ class TestTask(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(d, "f.bin")))
         self.assertFalse(os.path.exists(os.path.join(d, "f.bin.part")))
         self.assertFalse(os.path.exists(os.path.join(d, "f.bin.mtdl.json")))
+        # cancel must also wipe the workdir chunks + sidecar
+        self.assertFalse(os.path.exists(mstate.part_path(t.token)))
+        self.assertFalse(os.path.exists(mstate.state_path(t.token)))
+
+    def test_cancel_restarts_from_beginning(self):
+        """After a cancel, re-adding the URL must start fresh (no resume)."""
+        d = tempfile.mkdtemp()
+        t1 = Task(self.url, d, n=4, force_new=True)
+        th = threading.Thread(target=t1.start, daemon=True)
+        th.start()
+        deadline = time.time() + 30
+        while t1.progress_bytes() < SIZE // 8 and time.time() < deadline:
+            time.sleep(0.05)
+        t1.cancel()
+        th.join(timeout=10)
+        # No resumable state may remain for this URL.
+        self.assertIsNone(mstate.find_by_url(self.url)[1])
+
+        # A fresh task for the same URL gets a new workdir entry and climbs
+        # from 0 — i.e. it does not resume t1's progress.
+        t2 = Task(self.url, d, n=4)
+        self.assertNotEqual(t2.token, t1.token)
+        th2 = threading.Thread(target=t2.start, daemon=True)
+        th2.start()
+        deadline2 = time.time() + 30
+        while t2.progress_bytes() < SIZE // 16 and time.time() < deadline2:
+            time.sleep(0.05)
+        self.assertGreater(t2.progress_bytes(), 0, "fresh task made no progress")
+        t2.cancel()
+        th2.join(timeout=10)
 
     def test_resume_after_restart(self):
         """Simulate a restart: pause persists the sidecar, a fresh Task adopts

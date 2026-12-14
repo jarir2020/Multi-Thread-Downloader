@@ -170,6 +170,20 @@ class App:
 
         self.tree.bind("<Double-1>", lambda e: self._open_selected())
 
+        # Per-row context menu: individual pause / resume / cancel on any row
+        self.menu = tk.Menu(self.root, tearoff=0)
+        self.menu.add_command(label="Pause this download",
+                              command=self._pause_sel)
+        self.menu.add_command(label="Resume this download",
+                              command=self._resume_sel)
+        self.menu.add_command(label="Cancel & delete chunks",
+                               command=self._cancel_sel)
+        self.menu.add_separator()
+        self.menu.add_command(label="Open file", command=self._open_selected)
+        self.menu.add_command(label="Open folder",
+                              command=self._open_folder_selected)
+        self.tree.bind("<Button-3>", self._show_menu)
+
     def _reflow_top(self, stacked: bool):
         if self._top_stacked is stacked:
             return
@@ -421,6 +435,21 @@ class App:
                 if os.path.exists(final):
                     self._open_path(final)
 
+    def _open_folder_selected(self):
+        for r in self._selected():
+            if r.task:
+                self._open_path(r.task.save_dir)
+
+    def _show_menu(self, event):
+        sel = self.tree.selection()
+        if not sel:
+            item = self.tree.identify_row(event.y)
+            if not item:
+                return
+            self.tree.selection_clear(0, "end")
+            self.tree.selection_set(item)
+        self.menu.tk_popup(event.x_root, event.y_root)
+
     @staticmethod
     def _open_path(p):
         if os.name == "nt":
@@ -458,6 +487,14 @@ class App:
     def _on_event(self, etype, task, kw):
         r = next((x for x in self.rows if x.task is task), None)
         if r is None:
+            return
+        if etype == "start":
+            # Surface whether this server allows resuming (HTTP Range).
+            if task.total is not None and not task.range_ok:
+                self.status.config(
+                    text=f"{task.final_name or task.id}: server does not support "
+                         f"HTTP Range — downloading as one stream; if interrupted "
+                         f"it restarts from the beginning.")
             return
         if etype == "progress":
             r.hist.append((kw["ts"], kw["bytes"]))

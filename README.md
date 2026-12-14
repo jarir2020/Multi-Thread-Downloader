@@ -54,6 +54,19 @@ offsets; **Cancel** discards them. This is also what makes a
 crash-or-reboot recoverable. Re-adding the same URL is de-duplicated: it
 resumes the existing download instead of starting a second one.
 
+## Per-download controls
+
+- **Right-click a row** (or select it and use the bottom buttons):
+  - **Pause** — stops the workers but keeps the chunks, so Resume continues
+    from where it stopped.
+  - **Resume** — continues the paused download in place.
+  - **Cancel & delete chunks** — stops *and* deletes the partial chunks;
+    the next time you add the URL it starts from the beginning.
+- The status bar notes when a server **does not support HTTP Range**
+  (byte-range) requests: such downloads run as a single stream and can't be
+  resumed — if interrupted they restart from 0. Servers with Range support
+  are split across the chosen number of connections.
+
 ## Tests
 
 ```bash
