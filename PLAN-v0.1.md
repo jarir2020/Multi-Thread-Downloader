@@ -54,7 +54,7 @@ tests/
 - **M3 — durability:** ✅ startup resume scan (`Task.adopt` + `state.scan_resumable`) lists interrupted downloads on launch; Resume/Cancel + Resume All act on them; queue + concurrency cap retained; no-range resume restarts clean.
 - **Packaging:** ✅ `./packaging/build-deb.sh` → `dist/mtd_<ver>_<arch>.deb` (GUI + CLI launchers, desktop entry, icon). Installed and verified on this box.
 
-## Shipped since v0.1 (0.2.x → 0.4.0)
+## Shipped since v0.1 (0.2.x → 0.4.1)
 - **0.2.x:** workdir partials + move-on-finish (no folder bloat), live
   per-chunk progress, URL de-duplication, HiDPI-safe columns, per-connection
   speed limit (`--limit-kbps`), download history, multi-connection check
@@ -90,6 +90,13 @@ tests/
   background fetch → bridge `/stream/*` → `streamer.StreamTask`, muxed
   with ffmpeg when available, recorded in history with SHA-256; playback
   is never interrupted).
+- **0.4.1:** remembered connections — the connection count that
+  completed a download is stored per host in `history.db` (`url_conns`
+  table, keyed `scheme://host[:port]`); re-adding the URL (or another
+  file on that host) starts with the remembered count instead of the
+  8-connection default. An explicitly chosen number always wins and is
+  re-remembered (last write wins); FTP stays single-connection by design;
+  both the GUI and the CLI (`mt-cli`) recall/remember.
 
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed

@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 from unittest.mock import patch
 
-from mt.ui.app import App, COL_SAMPLES, HDR
+from mt.ui.app import App, COL_SAMPLES, HDR, DEFAULT_CONNS
 from mt.engine import Task, history, settings, categories
 
 
@@ -204,6 +204,87 @@ class TestBridge(_AppBase):
             time.sleep(0.1)
         self.assertTrue(any(x.url == url for x in self.app.rows),
                          "bridge did not add a row")
+
+
+@unittest.skipUnless(_has_display(), "requires a GUI display")
+class TestRememberedConns(_AppBase):
+    """_add_urls consults the per-host remembered connection count."""
+
+    def _fake_task(self, fake_cls):
+        fake = fake_cls.return_value
+        fake.total = 0
+        fake.final_name = None
+        fake.progress_bytes = lambda: 0
+        return fake
+
+    def test_remembered_value_beats_default(self):
+        url = "https://example.com/a.bin"
+        history.url_conns_remember(url, 12)
+        with patch("mt.ui.app.Task") as fake_cls:
+            self._fake_task(fake_cls)
+            added, resumed, skipped, remembered = \
+                self.app._add_urls([url], self.data_dir, n=DEFAULT_CONNS)
+        self.assertEqual((added, resumed, skipped, remembered),
+                          (1, 0, 0, 1))
+        self.assertEqual(fake_cls.call_args.kwargs["n"], 12)
+
+    def test_explicit_n_beats_remembered(self):
+        url = "https://example.com/b.bin"
+        history.url_conns_remember(url, 12)
+        with patch("mt.ui.app.Task") as fake_cls:
+            self._fake_task(fake_cls)
+            added, resumed, skipped, remembered = \
+                self.app._add_urls([url], self.data_dir, n=4)
+        self.assertEqual(remembered, 0)
+        self.assertEqual(fake_cls.call_args.kwargs["n"], 4)
+        # the explicit choice is re-remembered (last write wins)
+        self.assertEqual(history.url_conns_recall(url), 4)
+
+    def test_no_memory_keeps_default(self):
+        url = "https://example.com/c.bin"
+        with patch("mt.ui.app.Task") as fake_cls:
+            self._fake_task(fake_cls)
+            added, resumed, skipped, remembered = \
+                self.app._add_urls([url], self.data_dir, n=DEFAULT_CONNS)
+        self.assertEqual((added, remembered), (1, 0))
+        self.assertEqual(fake_cls.call_args.kwargs["n"], DEFAULT_CONNS)
+
+    def test_ftp_never_uses_memory(self):
+        url = "ftp://ftp.example.com/d.bin"
+        with patch("mt.ui.app.grabber.FtpTask") as fake_ftp:
+            self._fake_task(fake_ftp)
+            added, resumed, skipped, remembered = \
+                self.app._add_urls([url], self.data_dir, n=DEFAULT_CONNS)
+        self.assertEqual((added, remembered), (1, 0))
+        self.assertNotIn("n", fake_ftp.call_args.kwargs)
+        self.assertIsNone(history.url_conns_recall(url))
+
+    def test_done_remembers_connections_used(self):
+        url = "https://example.com/e.bin"
+        with patch("mt.ui.app.Task") as fake_cls:
+            task = self._fake_task(fake_cls)
+            self.app._add_urls([url], self.data_dir, n=DEFAULT_CONNS)
+            task.url = url
+            task.mode = "segments"
+            task.connections_used = 10
+            self.app._on_event(
+                "done", task, {"path": "/tmp/e.bin", "total": 100,
+                               "seconds": 1.0})
+        self.assertEqual(history.url_conns_recall(url), 10)
+
+    def test_stream_mode_does_not_remember(self):
+        url = "https://example.com/f.bin"
+        with patch("mt.ui.app.Task") as fake_cls:
+            task = self._fake_task(fake_cls)
+            self.app._add_urls([url], self.data_dir, n=DEFAULT_CONNS)
+            task.url = url
+            task.mode = "stream"
+            task.connections_used = 99
+            self.app._on_event(
+                "done", task, {"path": "/tmp/f.bin", "total": 100,
+                               "seconds": 1.0})
+        # only the enqueue-time remember (default 8) should exist
+        self.assertEqual(history.url_conns_recall(url), DEFAULT_CONNS)
 
 
 if __name__ == "__main__":

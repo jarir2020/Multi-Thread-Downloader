@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import time
+import urllib.parse
 
 DATA_ENV = "MTD_DATA_DIR"
 DB = "history.db"
@@ -41,6 +42,9 @@ def _conn():
         "name TEXT, path TEXT, total INTEGER, seconds REAL, sha256 TEXT)")
     c.execute(
         "CREATE INDEX IF NOT EXISTS idx_dl_ts ON downloads(ts)")
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS url_conns ("
+        "host TEXT PRIMARY KEY, conns INTEGER NOT NULL, updated_at REAL)")
     _migrate(c)
     return c
 
@@ -154,3 +158,62 @@ def drop(urls):
         return n
     except sqlite3.Error:
         return 0
+
+
+# ---------- per-URL (host) default connections ----------
+
+def _host_of(url):
+    """The server part of a URL — where connection behaviour actually lives.
+    scheme://host[:port], so http://x and ftp://x are distinct memories."""
+    p = urllib.parse.urlsplit(url or "")
+    if not p.netloc:
+        return None
+    return f"{p.scheme}://{p.netloc}"
+
+
+def url_conns_remember(url, conns):
+    """Remember the default connection count for a URL's host (last write
+    wins). Never raises to the caller."""
+    try:
+        conns = int(conns)
+    except (TypeError, ValueError):
+        return
+    host = _host_of(url)
+    if not host or conns < 1:
+        return
+    try:
+        c = _conn()
+        c.execute(
+            "INSERT INTO url_conns (host, conns, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(host) DO UPDATE SET conns=excluded.conns, "
+            "updated_at=excluded.updated_at",
+            (host, conns, time.time()))
+        c.commit()
+        c.close()
+    except sqlite3.Error:
+        pass
+
+
+def url_conns_recall(url):
+    """The remembered default connection count for a URL's host, or None."""
+    host = _host_of(url)
+    if not host:
+        return None
+    try:
+        c = _conn()
+        row = c.execute(
+            "SELECT conns FROM url_conns WHERE host = ?", (host,)).fetchone()
+        c.close()
+        return int(row["conns"]) if row else None
+    except sqlite3.Error:
+        return None
+
+
+def url_conns_clear():
+    try:
+        c = _conn()
+        c.execute("DELETE FROM url_conns")
+        c.commit()
+        c.close()
+    except sqlite3.Error:
+        pass

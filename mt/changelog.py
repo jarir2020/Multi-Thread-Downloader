@@ -9,6 +9,14 @@ import re
 
 # (version, items) — newest first.
 ENTRIES = [
+    ("0.4.1", [
+        "Remembered connections: the connection count that actually worked "
+        "for a server is stored per host in the history database — "
+        "re-adding the same URL (or another file on that host) starts with "
+        "the remembered count instead of the 8-connection default; an "
+        "explicitly chosen number always wins, and FTP stays single-"
+        "connection by design (2026-12-14)",
+    ]),
     ("0.4.0", [
         "Save-folder profiles: pick a profile in Add URLs — files are "
         "category-sorted under the profile's base folder "

@@ -192,6 +192,21 @@ speed, SHA-256, save path) with a text query over name/URL/path, plus
 **Retry** (re-adds the URL, respecting de-duplication), **Open file /
 Open folder**, and **Clear**.
 
+## Remembered connections
+
+The connection count that actually completed a download for a given
+**server** is stored in the same database (`url_conns` table in
+`history.db`, keyed by `scheme://host[:port]`). Re-adding that URL — or
+any other file on the same host — starts with the remembered count
+instead of the 8-connection default (the status bar notes it:
+`added 1 · 1 with remembered connections`). The rules:
+
+- an **explicitly chosen** number in the dialog/CLI always wins, and is
+  re-remembered (last write wins, so a better count finds its way in)
+- the remembered value is written both when a download is queued and when
+  it **finishes** (with the count that actually ran), so it self-corrects
+- **FTP is excluded** — it is single-connection by protocol
+
 ## Per-file icons
 
 Each table row carries a leading **icon column** with a glyph for its file

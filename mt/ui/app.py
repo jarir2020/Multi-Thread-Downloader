@@ -39,6 +39,7 @@ COL_SAMPLES = {"name": "100MB.zip", "size": "100 MB", "done": "18.5 MB",
 GLYPHS = {"documents": "📄", "music": "🎵", "video": "🎬",
           "pictures": "🖼", "other": "⬇"}
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), "Downloads")
+DEFAULT_CONNS = 8  # dialog default; a remembered per-host value beats it
 
 
 def _glyph(name):
@@ -501,7 +502,7 @@ class App:
         ttk.Label(pprof, text="categories are saved under the profile's "
                               "folder").pack(side="left", padx=(8, 0))
 
-        conns = tk.IntVar(value=8)
+        conns = tk.IntVar(value=DEFAULT_CONNS)
         crow = ttk.Frame(f)
         crow.pack(anchor="w")
         ttk.Label(crow, text="Connections:").pack(side="left")
@@ -560,8 +561,9 @@ class App:
         self._retag_row(r)
         return r
 
-    def _add_urls(self, urls, out_dir, n=8, limit_kbps=0, auto_category=False,
-                   name_hint=None, sha256_expected=None, profile_base=None):
+    def _add_urls(self, urls, out_dir, n=DEFAULT_CONNS, limit_kbps=0,
+                   auto_category=False, name_hint=None, sha256_expected=None,
+                   profile_base=None):
         """Add URL(s) to the table: dedupe against existing rows, adopt any
         interrupted work found in the workdir. When ``auto_category`` is set,
         each URL's destination is chosen by its file's category instead of
@@ -570,10 +572,13 @@ class App:
         ``name_hint`` (browser's original filename) is preferred
         over the URL-derived name. ``sha256_expected`` verifies the result.
         ftp:// URLs download via FtpTask (one connection, resumable).
-        Returns (added, resumed, skipped)."""
+        For http(s)/media URLs, a remembered per-host connection count
+        (from a previous download) is used instead of the default ``n`` —
+        unless the caller explicitly passed a non-default value.
+        Returns (added, resumed, skipped, remembered)."""
         overrides = settings.get("category_dirs") or {}
         known = {r.url for r in self.rows}
-        added = resumed = skipped = 0
+        added = resumed = skipped = remembered = 0
         for u in urls:
             u = u.strip()
             if not u or u in known:
@@ -601,15 +606,24 @@ class App:
             os.makedirs(dest, exist_ok=True)
             if u.startswith("ftp://"):
                 t = grabber.FtpTask(u, dest, q=self.q, name_hint=name_hint)
-            elif media.is_media_url(u) and media.available():
-                t = media.MediaTask(u, dest, n=n, q=self.q,
-                                    limit_kbps=limit_kbps)
             else:
-                t = Task(u, dest, n=n, q=self.q, limit_kbps=limit_kbps,
-                         name_hint=name_hint, sha256_expected=sha256_expected)
+                # remembered default for this host, unless the caller
+                # explicitly asked for a specific number
+                rc = history.url_conns_recall(u)
+                n_use = n if n != DEFAULT_CONNS else (rc or n)
+                if n_use != n:
+                    remembered += 1
+                history.url_conns_remember(u, n_use)
+                if media.is_media_url(u) and media.available():
+                    t = media.MediaTask(u, dest, n=n_use, q=self.q,
+                                        limit_kbps=limit_kbps)
+                else:
+                    t = Task(u, dest, n=n_use, q=self.q, limit_kbps=limit_kbps,
+                             name_hint=name_hint,
+                             sha256_expected=sha256_expected)
             self._add_row(u, t, "queued")
             added += 1
-        return added, resumed, skipped
+        return added, resumed, skipped, remembered
 
     def _enqueue(self, txt, out_dir, n, limit_kbps=0, auto_category=False,
                  sha256_expected=None, profile_base=None):
@@ -623,13 +637,16 @@ class App:
         if sha256_expected and len(urls) > 1:
             self.status.config(text="SHA-256 is applied to the first URL only "
                                     "(one expected digest per download)")
-        added, resumed, skipped = self._add_urls(
+        added, resumed, skipped, rem = self._add_urls(
             urls, out_dir, n, limit_kbps, auto_category,
             sha256_expected=(sha256_expected if len(urls) == 1 else None),
             profile_base=profile_base)
         msgs = []
         if added:
-            msgs.append(f"added {added}")
+            m = f"added {added}"
+            if rem:
+                m += f" · {rem} with remembered connections"
+            msgs.append(m)
         if resumed:
             msgs.append(f"resumed {resumed} interrupted")
         if skipped:
@@ -1254,7 +1271,8 @@ class App:
                 status_lbl.config(text="Select at least one file first")
                 return
             auto = bool(settings.get("auto_category", True))
-            a, res, sk = self._add_urls(urls, DEFAULT_DIR, auto_category=auto)
+            a, res, sk, _rem = self._add_urls(
+                urls, DEFAULT_DIR, auto_category=auto)
             status_lbl.config(
                 text=f"{label}: added {a}, resumed {res}, skipped {sk} "
                      f"duplicate(s)")
@@ -1356,7 +1374,7 @@ class App:
             return
         url = rec.get("url")
         out = os.path.dirname(rec.get("path", "")) or DEFAULT_DIR
-        added, resumed, skipped = self._add_urls([url], out)
+        added, resumed, skipped, _rem = self._add_urls([url], out)
         what = ("added" if added else "resumed" if resumed else "already in list")
         self.status.config(text=f"History: {what} {rec.get('name')}")
         w.destroy()
@@ -1493,6 +1511,10 @@ class App:
                     "seconds": kw.get("seconds", 0),
                     "sha256": sha,
                 })
+                # this many connections actually worked for this host —
+                # it becomes the remembered default for next time
+                history.url_conns_remember(
+                    task.url, getattr(task, "connections_used", 1))
         elif etype == "failed":
             r.status = "failed" if "canceled" not in str(kw.get("error", "")) else "cancelled"
             r.hist.clear()

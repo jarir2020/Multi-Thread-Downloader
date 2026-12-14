@@ -9,7 +9,7 @@ import os
 import sys
 import time
 
-from .engine import Task, DownloadError
+from .engine import Task, DownloadError, history
 from .engine import bandwidth
 
 HOME_DL = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -167,7 +167,16 @@ def main(argv=None):
         _net.set_proxy(args.proxy)
     all_ok = True
     for url in args.urls:
-        task = Task(url, args.out, n=args.connections,
+        # a remembered connection count for this host (from a previous
+        # successful run) beats the default — unless -n/--single was given
+        n = args.connections
+        if not args.single and n == 8:
+            rc = history.url_conns_recall(url)
+            if rc:
+                sys.stderr.write(
+                    f"using remembered {rc} connections for this host\n")
+                n = rc
+        task = Task(url, args.out, n=n,
                     single=args.single, force_new=args.force_new,
                     limit_kbps=args.limit_kbps,
                     sha256_expected=args.sha256 or None)
@@ -177,6 +186,10 @@ def main(argv=None):
         except DownloadError as e:
             print(f"\n  failed  {url}  ({e})")
             res = "failed"
+        if res == "done" and not args.single:
+            # this many connections actually worked — remember for next time
+            history.url_conns_remember(
+                url, getattr(task, "connections_used", n))
         if ctrl[0] >= 2:
             break
         if res == "paused":
