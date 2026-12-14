@@ -92,6 +92,24 @@ shared leaky bucket that every worker consults alongside its per-download
 cap. The choice is persisted in `~/.local/share/mtd/settings.json` and shown
 in the top bar ("Global cap: …"). CLI: `mt-cli URL --global-kbps 512`.
 
+## System tray
+
+On desktop Linux (session D-Bus + `python3-dbus`/PyGObject, both present on
+GNOME/KDE/XFCE systems) MTD registers a **StatusNotifierItem** tray icon —
+no extra packages. Left-click shows/hides the window; right-click menu:
+Pause all, Resume all, Quit. The tooltip shows the live "N active · speed".
+**Settings… → Appearance → "Keep running in tray when the window
+closes"** turns the window close button into a minimize-to-tray. Without a
+tray host (e.g. some Wayland compositors) the icon simply isn't shown and
+the app runs window-only — nothing else changes.
+
+## Themes
+
+**Settings… → Appearance** or right-click → **Theme** picks **Light**,
+**Dark** or **High-contrast** (persisted). Dark and contrast also tint each
+row's name by file type — video blue, music purple, pictures green,
+documents amber — so a busy table is scannable at a glance.
+
 ## Checksum verification
 
 Every finished download has its **SHA-256** computed in the workdir *before*

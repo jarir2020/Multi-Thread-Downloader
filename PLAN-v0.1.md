@@ -64,6 +64,15 @@ tests/
   Settings), file categories (OS-standard folders, overridable, auto-sort
   toggle), browser bridge (localhost HTTP + MV3 extension,
   `extensions/mtd/`), bulk delete (records ± finished files ± history).
+- **0.3.1:** media/yt-dlp support (workdir partials, title-named moves,
+  pause/resume/cancel, ffmpeg merge), browser download take-over with
+  health-gated cancel, browser filename preserved (`name_hint`).
+- **0.3.2:** SHA-256 verification (expected-digest gate before the file
+  reaches the destination + digest in history), proxy support
+  (HTTPS CONNECT tunnel / absolute-form HTTP, yt-dlp `--proxy`, Settings).
+- **0.3.3:** system-tray icon (D-Bus StatusNotifierItem, show/hide +
+  pause/resume/quit menu, live tooltip, optional minimize-to-tray),
+  light/dark/high-contrast themes with per-category row tints.
 
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed

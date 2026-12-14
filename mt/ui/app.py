@@ -14,6 +14,7 @@ from ..engine import bandwidth
 from ..engine import state as mstate
 from ..engine import media
 from ..engine.state import find_by_url, name_from_url, scan_resumable
+from . import theme as theme_mod
 
 MAX_ACTIVE = 3
 HIST = 3.0  # seconds of history kept for speed/ETA
@@ -84,6 +85,10 @@ class App:
         self._top_stacked = None
         self._last_status_w = 0
         self._hsb_visible = False
+        self.tray = None                      # set by main() when available
+        self._tray_tip_last = None
+        self.theme_name = settings.get("theme", "light")
+        self._theme_var = tk.StringVar(value=self.theme_name)
 
         root.title("Multi-Thread Downloader")
         # Apply the persisted global bandwidth cap before any download starts.
@@ -92,18 +97,72 @@ class App:
         _net.set_proxy(settings.get("proxy"))
         self.bridge = None
         self._bridge_q = queue.Queue()
+        theme_mod.apply(self.theme_name, self.root)   # pick the ttk theme first
         self._configure_metrics()
         self._build_ui()
         self._apply_geometry()
         self._scan_resumable()
         self._start_bridge()
+        self._apply_theme()
         root.after(POLL_MS, self._poll)
 
         def _on_close():
-            self._stop_bridge()
-            root.destroy()
+            if settings.get("close_to_tray") and self.tray is not None:
+                self.root.withdraw()          # keep running; tray still alive
+            else:
+                self.quit()
 
         root.protocol("WM_DELETE_WINDOW", _on_close)
+
+    def _apply_theme(self):
+        theme_mod.apply(self.theme_name, self.root, self.tree)
+        self._configure_metrics()          # re-derive row height under the theme
+        for r in self.rows:
+            self._retag_row(r)
+
+    def _retag_row(self, r):
+        tag = theme_mod.category_tag(r.name)
+        try:
+            self.tree.item(r.item, tags=(tag,))
+        except (tk.TclError, ValueError):
+            pass
+
+    def _set_theme(self, name):
+        self.theme_name = name
+        self._theme_var.set(name)
+        settings.set_many({"theme": name})
+        self._apply_theme()
+
+    def quit(self):
+        self._stop_bridge()
+        if self.tray is not None:
+            self.tray.stop()
+        self.root.destroy()
+
+    def _tray_action(self, action):
+        """Tray events arrive on the D-Bus thread; run them here on the Tk
+        thread (drained from tray.event_queue in _poll)."""
+        if action == "show":
+            if self.root.state() == "withdrawn":
+                self.root.deiconify()
+                self.root.lift()
+                self.root.focus_force()
+            else:
+                self.root.withdraw()
+        elif action == "pause_all":
+            self._pause_all()
+        elif action == "resume_all":
+            self._resume_all()
+        elif action == "quit":
+            self.quit()
+
+    def _tray_tooltip(self):
+        if self.tray is None:
+            return
+        tip = f"{self._n_active()} active · {self.lbl_speed.cget('text')}"
+        if tip != self._tray_tip_last:
+            self._tray_tip_last = tip
+            self.tray.set_tooltip(tip)
 
     # ---------- browser bridge ----------
 
@@ -253,6 +312,12 @@ class App:
         self.menu.add_command(label="Open file", command=self._open_selected)
         self.menu.add_command(label="Open folder",
                               command=self._open_folder_selected)
+        theme_menu = tk.Menu(self.menu, tearoff=0)
+        for t in theme_mod.THEMES:
+            theme_menu.add_radiobutton(label=t.title(), variable=self._theme_var,
+                                       value=t,
+                                       command=lambda t=t: self._set_theme(t))
+        self.menu.add_cascade(label="Theme", menu=theme_menu)
         self.tree.bind("<Button-3>", self._show_menu)
 
     def _reflow_top(self, stacked: bool):
@@ -419,6 +484,7 @@ class App:
             "—", "—", status, url))
         r.status = status
         self.rows.append(r)
+        self._retag_row(r)
         return r
 
     def _add_urls(self, urls, out_dir, n=8, limit_kbps=0, auto_category=False,
@@ -783,6 +849,19 @@ class App:
                        "this proxy. HTTPS is tunnelled with CONNECT.").pack(
                       anchor="w")
 
+        # --- appearance ---
+        asec = ttk.LabelFrame(f, text="Appearance")
+        asec.pack(fill="x", pady=(10, 0))
+        ainner = ttk.Frame(asec, padding=6)
+        ainner.pack(fill="x")
+        ttk.Label(ainner, text="Theme:").pack(side="left")
+        ttk.Combobox(ainner, textvariable=self._theme_var,
+                     values=list(theme_mod.THEMES), state="readonly",
+                     width=12).pack(side="left", padx=(4, 8))
+        c2t = tk.BooleanVar(value=bool(settings.get("close_to_tray", False)))
+        ttk.Checkbutton(ainner, text="Keep running in tray when the window closes",
+                        variable=c2t).pack(anchor="w")
+
         # --- categories ---
         csec = ttk.LabelFrame(f, text="Category folders")
         csec.pack(fill="x", pady=(10, 0))
@@ -841,9 +920,12 @@ class App:
                 "category_dirs": {c: v.get().strip()
                                   for c, v in cat_vars.items() if v.get().strip()},
                 "proxy": proxy_var.get().strip(),
+                "theme": self._theme_var.get(),
+                "close_to_tray": bool(c2t.get()),
             })
             from ..engine import net as _net
             _net.set_proxy(proxy_var.get().strip())
+            self._set_theme(self._theme_var.get())
 
             was_enabled = self.bridge is not None
             new_enabled = bool(br_en.get())
@@ -983,7 +1065,15 @@ class App:
     def _n_active(self):
         return sum(1 for r in self.rows if r.status == "downloading")
 
+    def _alive(self):
+        try:
+            return self.root.winfo_exists()
+        except tk.TclError:
+            return 0
+
     def _poll(self):
+        if not self._alive():
+            return
         # drain browser-bridge requests (thread-safe queue, Tk on main thread)
         try:
             while True:
@@ -993,6 +1083,17 @@ class App:
                                name_hint=req.get("name_hint"))
         except queue.Empty:
             pass
+        # drain tray actions (from the D-Bus thread) + refresh its tooltip
+        if self.tray is not None:
+            try:
+                while True:
+                    self._tray_action(self.tray.event_queue.get_nowait())
+                    if not self._alive():
+                        return               # "quit" destroyed the window
+            except queue.Empty:
+                pass
+            if self._alive():
+                self._tray_tooltip()
         try:
             while True:
                 etype, task, kw = self.q.get_nowait()
@@ -1026,6 +1127,7 @@ class App:
                 r.name = kw["final_name"]
                 try:
                     self.tree.set(r.item, "name", r.name)
+                    self._retag_row(r)
                 except (tk.TclError, ValueError):
                     pass
             # Surface whether this server allows resuming (HTTP Range).
@@ -1113,6 +1215,16 @@ class App:
 
 
 def main():
+    from .. import tray as tray_mod
     root = tk.Tk()
-    App(root)
+    app = App(root)
+    try:
+        if tray_mod.TrayService.available():
+            t = tray_mod.TrayService()
+            if t.start():
+                app.tray = t
+    except Exception:
+        pass  # tray is an optional enhancement; window-only is fine
     root.mainloop()
+    if app.tray is not None:
+        app.tray.stop()

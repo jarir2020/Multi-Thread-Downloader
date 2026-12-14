@@ -55,11 +55,13 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Depends: python3 (>= 3.10), python3-tk
+Recommends: python3-dbus, python3-gi
 Maintainer: Jarir Ahmed <jarir1114@gmail.com>
 Description: Multi-Thread Downloader - IDM-style download manager
  Multi-connection segmented HTTP/HTTPS downloads with a GUI and CLI:
  live progress, speed and ETA, pause/resume, queue, and restart-safe
- state. Python standard library only.
+ state. Python standard library only; the system-tray icon is optional
+ and needs the Recommended packages (D-Bus) plus a tray host.
 CTRL
 chmod 644 "$STAGE/DEBIAN/control"
 
