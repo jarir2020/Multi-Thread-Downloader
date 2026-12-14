@@ -92,6 +92,24 @@ shared leaky bucket that every worker consults alongside its per-download
 cap. The choice is persisted in `~/.local/share/mtd/settings.json` and shown
 in the top bar ("Global cap: …"). CLI: `mt-cli URL --global-kbps 512`.
 
+## Checksum verification
+
+Every finished download has its **SHA-256** computed in the workdir *before*
+the file is moved to the destination, and the digest is shown in the
+status bar and stored in the history (History… → SHA-256 column). If you
+supply an expected digest — the **Expected SHA-256** field in the Add-URLs
+dialog (single URL) or `mt-cli … --sha256 <hex>` — a mismatch means the
+file is **not** moved into the destination: the partial is deleted and the
+row is marked failed with `SHA-256 mismatch`. A match prints `✓ verified`.
+
+## Proxy
+
+**Settings… → Proxy** (e.g. `http://127.0.0.1:10808`, persisted) routes all
+requests through it: probes and transfers open a `CONNECT` tunnel for HTTPS
+and send absolute-form requests for plain HTTP; yt-dlp media downloads get
+`--proxy`. The CLI also accepts `mt-cli … --proxy http://127.0.0.1:10808`.
+Leave the field blank for direct connections.
+
 ## File categories
 
 With **Auto category** on (default; toggle it in the Add-URLs dialog or in

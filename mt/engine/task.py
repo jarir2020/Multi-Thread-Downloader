@@ -1,5 +1,6 @@
 """DownloadTask: probe, slice, worker pool, pause/resume/cancel, persistence."""
 
+import hashlib
 import http.client
 import os
 import shutil
@@ -13,11 +14,22 @@ from . import bandwidth
 from .pacer import Pacer
 
 
+def sha256_file(path):
+    """Streaming SHA-256 of a file (hex digest)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 class Task:
     def __init__(self, url, save_dir, n=8, single=False, force_new=False,
-                 q=None, limit_kbps=0, name_hint=None):
+                 q=None, limit_kbps=0, name_hint=None, sha256_expected=None):
         self.url = url
         self.name_hint = name_hint
+        self.sha256_expected = (sha256_expected or "").strip().lower() or None
+        self.sha256 = None                    # computed digest, filled at finish
         self.save_dir = os.path.abspath(save_dir)
         self.n = max(1, int(n))
         self.single = single
@@ -229,8 +241,7 @@ class Task:
         if self.error:
             self._emit("failed", error=self.error)
             return False
-        self._finish()
-        return True
+        return self._finish()
 
     def _detect_mode(self):
         """Decide multi-connection vs single by checking the server actually
@@ -516,8 +527,20 @@ class Task:
         if self.total and self.progress_bytes() != self.total:
             self.error = f"incomplete: {self.progress_bytes()}/{self.total} bytes"
             self._emit("failed", error=self.error)
-            return
+            return False
         self._close_files()
+        # Checksum: verify before the file reaches the destination.
+        self.sha256 = sha256_file(self._part)
+        if self.sha256_expected and self.sha256 != self.sha256_expected:
+            self.error = (f"SHA-256 mismatch: got {self.sha256[:16]}…, "
+                          f"expected {self.sha256_expected[:16]}…")
+            state.delete_state(state.state_path(self.token))
+            try:
+                os.remove(self._part)
+            except OSError:
+                pass
+            self._emit("failed", error=self.error, sha256=self.sha256)
+            return False
         final = os.path.join(self.save_dir, self.final_name)
         os.makedirs(self.save_dir, exist_ok=True)
         # The part lives in the global workdir; move the finished file into
@@ -525,7 +548,9 @@ class Task:
         shutil.move(self._part, final)
         state.delete_state(state.state_path(self.token))
         dur = time.time() - (self._started_at or time.time())
-        self._emit("done", path=final, total=self.total, seconds=dur)
+        self._emit("done", path=final, total=self.total, seconds=dur,
+                    sha256=self.sha256)
+        return True
 
     def _close_files(self):
         if self._fd is not None:

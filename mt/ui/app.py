@@ -88,6 +88,8 @@ class App:
         root.title("Multi-Thread Downloader")
         # Apply the persisted global bandwidth cap before any download starts.
         bandwidth.set_global_limit_kbps(bandwidth.load_persisted(), persist=False)
+        from ..engine import net as _net
+        _net.set_proxy(settings.get("proxy"))
         self.bridge = None
         self._bridge_q = queue.Queue()
         self._configure_metrics()
@@ -330,8 +332,9 @@ class App:
                 lim_kbps = int(lim) if lim else 0
             except ValueError:
                 lim_kbps = 0
+            sha = sha256.get().strip().lower() or None
             if self._enqueue(txt, out, conns.get(), lim_kbps,
-                             auto_category=auto_cat.get()):
+                             auto_category=auto_cat.get(), sha256_expected=sha):
                 d.destroy()
 
         ttk.Button(d, text="Add", command=add).pack(
@@ -374,6 +377,13 @@ class App:
         ttk.Entry(lrow, textvariable=limit, width=6).pack(side="left", padx=(4, 6))
         ttk.Label(lrow, text="blank = no limit").pack(side="left")
 
+        sha256 = tk.StringVar(value="")
+        srow = ttk.Frame(f)
+        srow.pack(anchor="w")
+        ttk.Label(srow, text="Expected SHA-256:").pack(side="left")
+        ttk.Entry(srow, textvariable=sha256, width=40).pack(side="left", padx=(4, 6))
+        ttk.Label(srow, text="optional, single URL — verify on finish").pack(side="left")
+
         auto_cat = tk.BooleanVar(value=bool(settings.get("auto_category", True)))
         ttk.Checkbutton(
             f,
@@ -412,12 +422,13 @@ class App:
         return r
 
     def _add_urls(self, urls, out_dir, n=8, limit_kbps=0, auto_category=False,
-                   name_hint=None):
+                   name_hint=None, sha256_expected=None):
         """Add URL(s) to the table: dedupe against existing rows, adopt any
         interrupted work found in the workdir. When ``auto_category`` is set,
         each URL's destination is chosen by its file's category instead of
         ``out_dir``. ``name_hint`` (browser's original filename) is preferred
-        over the URL-derived name. Returns (added, resumed, skipped)."""
+        over the URL-derived name. ``sha256_expected`` verifies the result.
+        Returns (added, resumed, skipped)."""
         overrides = settings.get("category_dirs") or {}
         known = {r.url for r in self.rows}
         added = resumed = skipped = 0
@@ -448,12 +459,13 @@ class App:
                                     limit_kbps=limit_kbps)
             else:
                 t = Task(u, dest, n=n, q=self.q, limit_kbps=limit_kbps,
-                         name_hint=name_hint)
+                         name_hint=name_hint, sha256_expected=sha256_expected)
             self._add_row(u, t, "queued")
             added += 1
         return added, resumed, skipped
 
-    def _enqueue(self, txt, out_dir, n, limit_kbps=0, auto_category=False):
+    def _enqueue(self, txt, out_dir, n, limit_kbps=0, auto_category=False,
+                 sha256_expected=None):
         urls = [u.strip() for u in txt.get("1.0", "end").splitlines() if u.strip()]
         if not urls:
             return False
@@ -461,8 +473,12 @@ class App:
             settings.set_many({"auto_category": True})
         else:
             settings.set_many({"auto_category": False})
+        if sha256_expected and len(urls) > 1:
+            self.status.config(text="SHA-256 is applied to the first URL only "
+                                    "(one expected digest per download)")
         added, resumed, skipped = self._add_urls(
-            urls, out_dir, n, limit_kbps, auto_category)
+            urls, out_dir, n, limit_kbps, auto_category,
+            sha256_expected=(sha256_expected if len(urls) == 1 else None))
         msgs = []
         if added:
             msgs.append(f"added {added}")
@@ -749,6 +765,24 @@ class App:
         ttk.Label(inner2, text="applies to all downloads at once").pack(
             side="left", padx=(8, 0))
 
+        # --- proxy ---
+        psec = ttk.LabelFrame(f, text="Proxy")
+        psec.pack(fill="x", pady=(10, 0))
+        pinner = ttk.Frame(psec, padding=6)
+        pinner.pack(fill="x")
+        proxy_var = tk.StringVar(value=settings.get("proxy") or "")
+        ttk.Label(pinner, text="Proxy:").pack(anchor="w")
+        prorow = ttk.Frame(pinner)
+        prorow.pack(fill="x", pady=(4, 2))
+        ttk.Entry(prorow, textvariable=proxy_var, width=34).pack(side="left")
+        ttk.Label(prorow,
+                  text="e.g. http://127.0.0.1:10808   (blank = direct)").pack(
+                      side="left", padx=(8, 0))
+        ttk.Label(pinner, anchor="w", justify="left", wraplength=360,
+                  text="All downloads, probes and media (yt-dlp) go through "
+                       "this proxy. HTTPS is tunnelled with CONNECT.").pack(
+                      anchor="w")
+
         # --- categories ---
         csec = ttk.LabelFrame(f, text="Category folders")
         csec.pack(fill="x", pady=(10, 0))
@@ -806,7 +840,10 @@ class App:
                 "auto_category": bool(auto_var.get()),
                 "category_dirs": {c: v.get().strip()
                                   for c, v in cat_vars.items() if v.get().strip()},
+                "proxy": proxy_var.get().strip(),
             })
+            from ..engine import net as _net
+            _net.set_proxy(proxy_var.get().strip())
 
             was_enabled = self.bridge is not None
             new_enabled = bool(br_en.get())
@@ -866,11 +903,12 @@ class App:
         ttk.Button(bar, text="Open folder", command=lambda: self._history_open(w, False)).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="Clear", command=lambda: self._history_clear(w)).pack(side="right")
 
-        cols = ("date", "name", "size", "dur", "avg", "path")
+        cols = ("date", "name", "size", "dur", "avg", "sha", "path")
         tv = ttk.Treeview(outer, columns=cols, show="headings", height=14)
-        for c, txt, wdt, st in (("date", "Date", 130, False), ("name", "Name", 220, True),
-                                 ("size", "Size", 70, False), ("dur", "Time", 70, False),
-                                 ("avg", "Avg speed", 90, False), ("path", "Saved to", 300, True)):
+        for c, txt, wdt, st in (("date", "Date", 120, False), ("name", "Name", 180, True),
+                                 ("size", "Size", 64, False), ("dur", "Time", 56, False),
+                                 ("avg", "Avg speed", 80, False), ("sha", "SHA-256", 120, False),
+                                 ("path", "Saved to", 260, True)):
             tv.heading(c, text=txt)
             tv.column(c, width=wdt, anchor="w", stretch=st)
         vsb = ttk.Scrollbar(outer, orient="vertical", command=tv.yview)
@@ -892,9 +930,12 @@ class App:
             total = rec.get("total") or 0
             secs = rec.get("seconds") or 0
             avg = _human(total / secs) + "/s" if secs > 0 else "—"
+            sha = rec.get("sha256") or ""
             tv.insert("", "end", values=(
                 self._fmt_ts(rec.get("ts")), rec.get("name", ""),
-                _human(total), _dur(secs), avg, rec.get("path", "")))
+                _human(total), _dur(secs), avg,
+                (sha[:12] + "…" if len(sha) > 12 else (sha or "—")),
+                rec.get("path", "")))
 
     def _history_sel(self, w):
         tv = w.tv
@@ -1001,8 +1042,13 @@ class App:
         elif etype == "done":
             r.status = "done"
             r.hist.clear()
-            self.status.config(text=f"Done: {kw['path']} "
-                                    f"({_human(kw.get('total'))} in {_dur(kw.get('seconds', 0))})")
+            sha = kw.get("sha256") or ""
+            verified = (" · SHA-256 verified ✓"
+                        if getattr(task, "sha256_expected", None) and sha else
+                        (f" · SHA-256 {sha[:10]}…" if sha else ""))
+            self.status.config(
+                text=f"Done: {kw['path']} "
+                     f"({_human(kw.get('total'))} in {_dur(kw.get('seconds', 0))}){verified}")
             history.record({
                 "ts": time.time(),
                 "url": task.url,
@@ -1010,6 +1056,7 @@ class App:
                 "path": kw.get("path", ""),
                 "total": kw.get("total"),
                 "seconds": kw.get("seconds", 0),
+                "sha256": sha,
             })
         elif etype == "failed":
             r.status = "failed" if "canceled" not in str(kw.get("error", "")) else "cancelled"

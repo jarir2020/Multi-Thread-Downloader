@@ -132,6 +132,34 @@ class TestTask(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(d, "f.bin.mtdl.json")))
         self.assertFalse(os.path.exists(os.path.join(d, "f.bin.part")))
 
+    def test_sha256_stored_and_matches(self):
+        import hashlib
+        d = tempfile.mkdtemp()
+        t = Task(self.url, d, n=2, force_new=True)
+        self.assertTrue(t.start())
+        expected = hashlib.sha256(content(0, SIZE)).hexdigest()
+        self.assertEqual(t.sha256, expected)
+
+    def test_sha256_expected_pass(self):
+        import hashlib
+        d = tempfile.mkdtemp()
+        good = hashlib.sha256(content(0, SIZE)).hexdigest()
+        ok = Task(self.url, d, n=2, force_new=True, sha256_expected=good).start()
+        self.assertTrue(ok, "correct expected digest must succeed")
+        self.assertTrue(os.path.exists(os.path.join(d, "f.bin")))
+
+    def test_sha256_expected_mismatch(self):
+        d = tempfile.mkdtemp()
+        bad = "0" * 64
+        t = Task(self.url, d, n=2, force_new=True, sha256_expected=bad)
+        self.assertFalse(t.start())
+        self.assertIn("SHA-256 mismatch", t.error or "")
+        # a mismatch must NOT leave a finished file in the destination
+        self.assertFalse(os.path.exists(os.path.join(d, "f.bin")))
+        # and the partial must be cleaned from the workdir
+        self.assertFalse(os.path.exists(mstate.part_path(t.token)))
+        self.assertFalse(os.path.exists(mstate.state_path(t.token)))
+
     def test_parallel_ok_range_server(self):
         """The range-capable server must pass the parallel-connection check."""
         self.assertTrue(net.parallel_ok(self.url, SIZE, 4))

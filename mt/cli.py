@@ -59,9 +59,15 @@ class Line:
             elif etype == "done":
                 task_total, secs = kw.get("total"), kw.get("seconds")
                 avg = (task_total or 0) / secs if secs else 0
+                sha = kw.get("sha256") or task.sha256 or ""
+                sha_note = ""
+                if sha:
+                    verified = (not task.sha256_expected) or \
+                        (sha.lower() == task.sha256_expected)
+                    sha_note = f"  sha256 {sha[:16]}… {'✓ verified' if verified else '✗ MISMATCH'}"
                 print(
                     f"\n  done  {task.final_name}  ({human(task_total)} in {fmt_dur(secs)}, "
-                    f"avg {human(avg)}/s)  ->  {kw['path']}"
+                    f"avg {human(avg)}/s)  ->  {kw['path']}{sha_note}"
                 )
                 self.result = True
                 return True
@@ -130,7 +136,16 @@ def main(argv=None):
     ap.add_argument("--global-kbps", type=int, default=0,
                     help="global bandwidth limit across all downloads in KB/s "
                          "(0 = unlimited)")
+    ap.add_argument("--proxy", default="",
+                    help="proxy for all requests, e.g. http://127.0.0.1:10808")
+    ap.add_argument("--sha256", default="",
+                    help="expected SHA-256 (hex) to verify the download "
+                         "(single URL only)")
     args = ap.parse_args(argv)
+
+    if args.sha256 and len(args.urls) > 1:
+        sys.stderr.write("error: --sha256 is only supported with a single URL\n")
+        sys.exit(2)
 
     ctrl = [0]  # Ctrl-C count
     import signal
@@ -147,11 +162,15 @@ def main(argv=None):
     os.makedirs(args.out, exist_ok=True)
     if args.global_kbps:
         bandwidth.set_global_limit_kbps(args.global_kbps, persist=False)
+    if args.proxy:
+        from .engine import net as _net
+        _net.set_proxy(args.proxy)
     all_ok = True
     for url in args.urls:
         task = Task(url, args.out, n=args.connections,
                     single=args.single, force_new=args.force_new,
-                    limit_kbps=args.limit_kbps)
+                    limit_kbps=args.limit_kbps,
+                    sha256_expected=args.sha256 or None)
         sys.stderr.write(f"-> {url}\n")
         try:
             res = download(task, ctrl)

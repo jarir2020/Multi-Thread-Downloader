@@ -20,6 +20,7 @@ import time
 import uuid
 
 from . import state
+from . import net
 
 # Hosts that are video/audio streaming sites, not plain files.
 _MEDIA_HOSTS = {
@@ -205,6 +206,8 @@ class MediaTask:
         ]
         if self.limit_kbps:
             cmd += ["--limit-rate", f"{self.limit_kbps}K"]
+        if net.get_proxy():
+            cmd += ["--proxy", net.get_proxy()]
         return cmd
 
     # ---------- run ----------
