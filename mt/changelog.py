@@ -9,6 +9,17 @@ import re
 
 # (version, items) — newest first.
 ENTRIES = [
+    ("0.4.2", [
+        "Cookie-aware downloads: MTD keeps a session cookie jar across the "
+        "redirect/probe/ranged-GET flow, so downloads that require a cookie "
+        "set by an earlier hop (e.g. behind a 302) are captured on every "
+        "segment instead of failing (2026-12-14)",
+        "Clear JS-gate error: when a site serves a “checking your browser” / "
+        "JavaScript proof-of-work page instead of the file, MTD now fails "
+        "with an actionable message (use the browser extension to send the "
+        "link, or copy the final file URL) instead of a misleading "
+        "“cannot reach URL”",
+    ]),
     ("0.4.1", [
         "Remembered connections: the connection count that actually worked "
         "for a server is stored per host in the history database — "

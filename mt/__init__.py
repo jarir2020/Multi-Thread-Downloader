@@ -1,3 +1,3 @@
 """Multi-Thread Downloader (MTD) — engine, CLI, GUI + packaging. See PLAN-v0.1.md."""
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"

@@ -1,7 +1,9 @@
 """HTTP helpers for ranged, retryable downloads. Stdlib only."""
 
 import http.client
+import http.cookiejar
 import re
+import urllib.error
 import urllib.request
 
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) MTD/0.1"
@@ -29,12 +31,56 @@ def get_proxy():
     return None if _PROXY["host"] is None else f"{_PROXY['host']}:{_PROXY['port']}"
 
 
+# Process-wide cookie jar. Populated by resolve_final_url() as it walks
+# redirects (via HTTPCookieProcessor) and read back by the ranged GETs, so a
+# download that first sets a session cookie keeps it on every segment.
+_COOKIES = http.cookiejar.CookieJar()
+
+
+def cookie_header_for(url):
+    """The Cookie header value we should send for `url` ('' when we hold
+    none for that host)."""
+    try:
+        req = urllib.request.Request(url)
+        _COOKIES.add_cookie_header(req)          # mutates req, returns None
+        return req.get_header("Cookie") or ""
+    except Exception:
+        return ""
+
+
+def clear_cookies():
+    """Forget every cookie collected so far (e.g. after a session lapses)."""
+    try:
+        _COOKIES.clear()
+    except Exception:
+        _COOKIES._cookies.clear()
+
+
 class DownloadError(Exception):
     """Fatal-for-task error (4xx, bad responses, network failures)."""
 
 
 class RangeNotSupported(DownloadError):
     """Server answered 200 to a Range request; fall back to single stream."""
+
+
+class JsGateError(DownloadError):
+    """Server returned a browser/JS challenge page instead of a file."""
+
+
+_JS_GATE_MARKER = ("checking your browser", "c_token", "__cfchallenge",
+                   "recaptcha", "are you a robot", "js is required",
+                   "javascript is required", "enable cookies",
+                   "proof of work", "cf-chl")
+
+
+def _looks_like_js_gate(status, body):
+    """True when a 4xx/5xx response is a 'prove you're a browser' page
+    rather than an ordinary error. Cheap, marker-based — no JS engine."""
+    if status not in (401, 403, 407, 429, 500, 501, 502, 503, 504):
+        return False
+    head = (body or b"")[:4000].decode("utf-8", "ignore").lower()
+    return any(m in head for m in _JS_GATE_MARKER)
 
 
 class ProbeResult:
@@ -75,17 +121,17 @@ def _new_conn(url, timeout=60):
 
 
 def resolve_final_url(url):
-    """Follow redirects with a lightweight probe; return the final URL."""
-    handler = None
+    """Follow redirects (and session cookies) with a lightweight probe;
+    return the final URL. Cookies learned during the walk are kept in the
+    process jar and replayed by the ranged GETs."""
+    handlers = [urllib.request.HTTPCookieProcessor(_COOKIES)]
     if _PROXY["host"]:
-        handler = urllib.request.ProxyHandler(
-            {"http": get_proxy(), "https": get_proxy()})
-    opener = (urllib.request.build_opener(handler) if handler
-               else urllib.request)
+        handlers.append(urllib.request.ProxyHandler(
+            {"http": get_proxy(), "https": get_proxy()}))
+    opener = urllib.request.build_opener(*handlers)
 
     def _open(req):
-        return opener.open(req, timeout=20) if handler else \
-            urllib.request.urlopen(req, timeout=20)
+        return opener.open(req, timeout=20)
 
     try:
         req = urllib.request.Request(url, method="HEAD",
@@ -93,7 +139,7 @@ def resolve_final_url(url):
         with _open(req) as r:
             return r.geturl()
     except urllib.error.HTTPError:
-        pass  # 4xx/5xx on HEAD; fall through to GET probe
+        pass  # 4xx/5xx on HEAD; fall through to the GET probe
     except Exception:
         pass
     try:
@@ -102,6 +148,19 @@ def resolve_final_url(url):
         with _open(req) as r:
             r.read(0)
             return r.geturl()
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(4000)
+        except Exception:
+            body = b""
+        if _looks_like_js_gate(e.code, body):
+            raise JsGateError(
+                "this site serves a JavaScript browser check instead of the "
+                "file; MTD downloads raw bytes and cannot run that script. "
+                "Open the page in your browser and use the MTD extension to "
+                "send the link to the manager (or copy the final file URL "
+                "it downloads).") from e
+        raise DownloadError(f"cannot reach URL: HTTP {e.code}") from e
     except Exception as e:
         raise DownloadError(f"cannot reach URL: {e}") from e
 
@@ -113,6 +172,9 @@ def probe(url, user_agent=USER_AGENT):
     hdrs = {"User-Agent": user_agent, "Accept-Encoding": "identity"}
     if host_hdr:
         hdrs["Host"] = host_hdr
+    ck = cookie_header_for(final)
+    if ck:
+        hdrs["Cookie"] = ck
     try:
         conn.request("HEAD", target, headers=hdrs)
         r = conn.getresponse()
@@ -146,6 +208,9 @@ def _probe_with_ranged_get(url, user_agent, known_total):
             "Range": "bytes=0-0", "Accept-Encoding": "identity"}
     if host_hdr:
         hdrs["Host"] = host_hdr
+    ck = cookie_header_for(url)
+    if ck:
+        hdrs["Cookie"] = ck
     try:
         conn.request("GET", target, headers=hdrs)
         r = conn.getresponse()
@@ -158,7 +223,11 @@ def _probe_with_ranged_get(url, user_agent, known_total):
             total = _int_header(r.getheader("Content-Length")) or known_total
             r.read()
             return total, False
-        r.read()
+        body = r.read()
+        if _looks_like_js_gate(r.status, body):
+            raise JsGateError(
+                "this site serves a JavaScript browser check instead of the "
+                "file; MTD cannot run that script.")
         raise DownloadError(f"HTTP {r.status} on probe GET")
     finally:
         try:
@@ -176,6 +245,9 @@ class RangeStream:
         headers["Range"] = f"bytes={start}-{end}" if end is not None else f"bytes={start}-"
         if host_hdr:
             headers["Host"] = host_hdr
+        ck = cookie_header_for(url)
+        if ck:
+            headers["Cookie"] = ck
         conn.request("GET", target, headers=headers)
         resp = conn.getresponse()
         if resp.status == 416:
@@ -192,6 +264,13 @@ class RangeStream:
             self.conn, self.body, self.start, self.end = conn, resp, start, None
             return
         if resp.status != 206:
+            body = resp.read(4000)
+            if _looks_like_js_gate(resp.status, body):
+                conn.close()
+                raise JsGateError(
+                    "this site serves a JavaScript browser check instead of "
+                    "the file; MTD cannot run that script.")
+            conn.close()
             raise DownloadError(f"HTTP {resp.status} for Range {start}-{end}")
         m = re.match(r"bytes (\d+)-(\d+)/(\d+|-)", resp.getheader("Content-Range") or "")
         if not m:

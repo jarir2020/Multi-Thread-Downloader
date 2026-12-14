@@ -54,7 +54,7 @@ tests/
 - **M3 — durability:** ✅ startup resume scan (`Task.adopt` + `state.scan_resumable`) lists interrupted downloads on launch; Resume/Cancel + Resume All act on them; queue + concurrency cap retained; no-range resume restarts clean.
 - **Packaging:** ✅ `./packaging/build-deb.sh` → `dist/mtd_<ver>_<arch>.deb` (GUI + CLI launchers, desktop entry, icon). Installed and verified on this box.
 
-## Shipped since v0.1 (0.2.x → 0.4.1)
+## Shipped since v0.1 (0.2.x → 0.4.2)
 - **0.2.x:** workdir partials + move-on-finish (no folder bloat), live
   per-chunk progress, URL de-duplication, HiDPI-safe columns, per-connection
   speed limit (`--limit-kbps`), download history, multi-connection check
@@ -97,6 +97,12 @@ tests/
   8-connection default. An explicitly chosen number always wins and is
   re-remembered (last write wins); FTP stays single-connection by design;
   both the GUI and the CLI (`mt-cli`) recall/remember.
+- **0.4.2:** cookie-aware downloads (process-wide session cookie jar kept
+  across the redirect/probe/ranged-GET flow, so a cookie set by an earlier
+  hop is replayed on every segment) + a clear JS-gate error (a
+  “checking your browser” / proof-of-work page now fails with an actionable
+  message pointing at the browser extension / copy-the-final-URL path,
+  instead of a misleading “cannot reach URL”).
 
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed

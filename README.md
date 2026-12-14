@@ -207,6 +207,20 @@ instead of the 8-connection default (the status bar notes it:
   it **finishes** (with the count that actually ran), so it self-corrects
 - **FTP is excluded** — it is single-connection by protocol
 
+## Cookie-aware downloads & JS gates
+
+- **Cookie-aware**: MTD keeps a process-wide session **cookie jar**. As it
+  walks redirects it records any `Set-Cookie` headers, and replays them on
+  every ranged GET. Downloads that require a cookie set by an earlier hop
+  (e.g. behind a 302) are therefore captured on every segment instead of
+  failing.
+- **JS gates**: when a site answers with a “Checking your browser” /
+  JavaScript proof-of-work page instead of the file (common on mirror
+  sites), MTD fails with a clear, actionable message — use the **MTD
+  browser extension** to send the link to the manager (the extension hands
+  MTD the final file URL that a real browser would reach), or copy that
+  final URL yourself. MTD downloads raw bytes and does not run that JS.
+
 ## Per-file icons
 
 Each table row carries a leading **icon column** with a glyph for its file
