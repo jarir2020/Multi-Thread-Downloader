@@ -8,7 +8,7 @@ import tkinter as tk
 from collections import deque
 from tkinter import filedialog, font, ttk
 
-from ..engine import Task
+from ..engine import Task, history
 from ..engine.state import find_by_url, scan_resumable
 
 MAX_ACTIVE = 3
@@ -124,6 +124,8 @@ class App:
             side="left", padx=(8, 0))
         ttk.Button(self._top_btns, text="Resume All", command=self._resume_all).pack(
             side="left", padx=(8, 0))
+        ttk.Button(self._top_btns, text="History…",
+                   command=self._history_window).pack(side="left", padx=(8, 0))
 
         self._top_stats = ttk.Frame(self._top)
         ttk.Label(self._top_stats, text="Downloads:").pack(side="left", padx=(0, 4))
@@ -256,7 +258,12 @@ class App:
 
         def add():
             out = save_dir.get().strip() or DEFAULT_DIR
-            if self._enqueue(txt, out, conns.get()):
+            lim = limit.get().strip()
+            try:
+                lim_kbps = int(lim) if lim else 0
+            except ValueError:
+                lim_kbps = 0
+            if self._enqueue(txt, out, conns.get(), lim_kbps):
                 d.destroy()
 
         ttk.Button(d, text="Add", command=add).pack(
@@ -292,6 +299,13 @@ class App:
         ttk.Spinbox(crow, from_=1, to=32, textvariable=conns, width=4).pack(
             side="left", padx=(4, 0))
 
+        limit = tk.StringVar(value="")
+        lrow = ttk.Frame(f)
+        lrow.pack(anchor="w")
+        ttk.Label(lrow, text="Speed limit (KB/s):").pack(side="left")
+        ttk.Entry(lrow, textvariable=limit, width=6).pack(side="left", padx=(4, 6))
+        ttk.Label(lrow, text="blank = no limit").pack(side="left")
+
         d.update_idletasks()
         sw = d.winfo_screenwidth()
         sh = d.winfo_screenheight()
@@ -321,27 +335,36 @@ class App:
         self.rows.append(r)
         return r
 
-    def _enqueue(self, txt, out_dir, n):
-        urls = [u.strip() for u in txt.get("1.0", "end").splitlines() if u.strip()]
-        if not urls:
-            return False
+    def _add_urls(self, urls, out_dir, n=8, limit_kbps=0):
+        """Add URL(s) to the table: dedupe against existing rows, adopt any
+        interrupted work found in the workdir. Returns (added, resumed, skipped)."""
         os.makedirs(out_dir, exist_ok=True)
         known = {r.url for r in self.rows}
         added = resumed = skipped = 0
         for u in urls:
-            if u in known:
-                skipped += 1            # one row per URL — never a duplicate
+            u = u.strip()
+            if not u or u in known:
+                if u:
+                    skipped += 1         # one row per URL — never a duplicate
                 continue
             known.add(u)
-            path, st = find_by_url(u)   # interrupted work left in the workdir?
+            path, st = find_by_url(u)    # interrupted work left in the workdir?
             if st:
                 t = Task.adopt(path, q=self.q)
                 if t:
                     self._add_row(u, t, "interrupted")
                     resumed += 1
             else:
-                self._add_row(u, Task(u, out_dir, n=n, q=self.q), "queued")
+                self._add_row(u, Task(u, out_dir, n=n, q=self.q,
+                                      limit_kbps=limit_kbps), "queued")
                 added += 1
+        return added, resumed, skipped
+
+    def _enqueue(self, txt, out_dir, n, limit_kbps=0):
+        urls = [u.strip() for u in txt.get("1.0", "end").splitlines() if u.strip()]
+        if not urls:
+            return False
+        added, resumed, skipped = self._add_urls(urls, out_dir, n, limit_kbps)
         msgs = []
         if added:
             msgs.append(f"added {added}")
@@ -450,6 +473,94 @@ class App:
             self.tree.selection_set(item)
         self.menu.tk_popup(event.x_root, event.y_root)
 
+    # ---------- history ----------
+
+    @staticmethod
+    def _fmt_ts(ts):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
+
+    def _history_window(self):
+        w = tk.Toplevel(self.root)
+        w.title("Download History")
+        w.transient(self.root)
+        w.geometry("960x420")
+        outer = ttk.Frame(w, padding=8)
+        outer.pack(fill="both", expand=True)
+
+        bar = ttk.Frame(outer)
+        bar.pack(fill="x")
+        q = tk.StringVar()
+        ent = ttk.Entry(bar, textvariable=q, width=28)
+        ent.pack(side="left")
+        ent.bind("<Return>", lambda e: self._history_fill(w))
+        ttk.Button(bar, text="Search", command=lambda: self._history_fill(w)).pack(side="left", padx=(6, 12))
+        ttk.Button(bar, text="Retry", command=lambda: self._history_retry(w)).pack(side="left")
+        ttk.Button(bar, text="Open file", command=lambda: self._history_open(w, True)).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Open folder", command=lambda: self._history_open(w, False)).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Clear", command=lambda: self._history_clear(w)).pack(side="right")
+
+        cols = ("date", "name", "size", "dur", "avg", "path")
+        tv = ttk.Treeview(outer, columns=cols, show="headings", height=14)
+        for c, txt, wdt, st in (("date", "Date", 130, False), ("name", "Name", 220, True),
+                                 ("size", "Size", 70, False), ("dur", "Time", 70, False),
+                                 ("avg", "Avg speed", 90, False), ("path", "Saved to", 300, True)):
+            tv.heading(c, text=txt)
+            tv.column(c, width=wdt, anchor="w", stretch=st)
+        vsb = ttk.Scrollbar(outer, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=vsb.set)
+        tv.pack(side="left", fill="both", expand=True, pady=(6, 0))
+        vsb.pack(side="left", fill="y", pady=(6, 0))
+        w.tv, w.q = tv, q
+        self._history_fill(w)
+        tv.bind("<Double-1>", lambda e: self._history_open(w, True))
+
+    def _history_fill(self, w):
+        tv = getattr(w, "tv", None)
+        if tv is None:
+            return
+        tv.delete(*tv.get_children())
+        recs = history.search(w.q.get() if hasattr(w, "q") else "")
+        w.recs = recs
+        for rec in recs:
+            total = rec.get("total") or 0
+            secs = rec.get("seconds") or 0
+            avg = _human(total / secs) + "/s" if secs > 0 else "—"
+            tv.insert("", "end", values=(
+                self._fmt_ts(rec.get("ts")), rec.get("name", ""),
+                _human(total), _dur(secs), avg, rec.get("path", "")))
+
+    def _history_sel(self, w):
+        tv = w.tv
+        sel = tv.selection()
+        if not sel:
+            return None
+        return w.recs[int(tv.index(sel))]
+
+    def _history_retry(self, w):
+        rec = self._history_sel(w)
+        if not rec:
+            return
+        url = rec.get("url")
+        out = os.path.dirname(rec.get("path", "")) or DEFAULT_DIR
+        added, resumed, skipped = self._add_urls([url], out)
+        what = ("added" if added else "resumed" if resumed else "already in list")
+        self.status.config(text=f"History: {what} {rec.get('name')}")
+        w.destroy()
+
+    def _history_open(self, w, want_file):
+        rec = self._history_sel(w)
+        if not rec:
+            return
+        p = rec.get("path", "")
+        target = p if want_file else os.path.dirname(p)
+        if target and os.path.exists(target):
+            self._open_path(target)
+
+    def _history_clear(self, w):
+        history.clear()
+        self._history_fill(w)
+        self.status.config(text="Download history cleared.")
+
     @staticmethod
     def _open_path(p):
         if os.name == "nt":
@@ -505,6 +616,14 @@ class App:
             r.hist.clear()
             self.status.config(text=f"Done: {kw['path']} "
                                     f"({_human(kw.get('total'))} in {_dur(kw.get('seconds', 0))})")
+            history.record({
+                "ts": time.time(),
+                "url": task.url,
+                "name": task.final_name or task.id,
+                "path": kw.get("path", ""),
+                "total": kw.get("total"),
+                "seconds": kw.get("seconds", 0),
+            })
         elif etype == "failed":
             r.status = "failed" if "canceled" not in str(kw.get("error", "")) else "cancelled"
             r.hist.clear()

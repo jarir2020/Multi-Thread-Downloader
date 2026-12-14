@@ -130,6 +130,21 @@ class TestTask(unittest.TestCase):
         self.assertFalse(os.path.exists(mstate.part_path(t.token)))
         self.assertFalse(os.path.exists(mstate.state_path(t.token)))
 
+    def test_speed_limit_throttles(self):
+        """A 3 MiB/s cap on a fast localhost download must dominate the
+        transfer: 16 MiB takes ~5.3 s no matter how fast the server is."""
+        d = tempfile.mkdtemp()
+        t = Task(self.url, d, n=2, force_new=True, limit_kbps=3 * 1024)
+        th = threading.Thread(target=t.start, daemon=True)
+        t0 = time.time()
+        th.start()
+        th.join(timeout=120)
+        dur = time.time() - t0
+        self.assertFalse(th.is_alive(), "throttled download did not finish")
+        self.assertGreaterEqual(
+            dur, 5.0, f"speed limit not enforced (finished in {dur:.1f} s)")
+        self.assertEqual(self.expected(d), content(0, SIZE))
+
     def test_cancel_restarts_from_beginning(self):
         """After a cancel, re-adding the URL must start fresh (no resume)."""
         d = tempfile.mkdtemp()

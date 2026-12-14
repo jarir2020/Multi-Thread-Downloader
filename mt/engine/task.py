@@ -9,10 +9,12 @@ import uuid
 import queue as _queue
 
 from . import net, slices, state
+from .pacer import Pacer
 
 
 class Task:
-    def __init__(self, url, save_dir, n=8, single=False, force_new=False, q=None):
+    def __init__(self, url, save_dir, n=8, single=False, force_new=False,
+                 q=None, limit_kbps=0):
         self.url = url
         self.save_dir = os.path.abspath(save_dir)
         self.n = max(1, int(n))
@@ -21,6 +23,8 @@ class Task:
         self.q = q if q is not None else _queue.Queue()
         self.id = url
         self.token = uuid.uuid4().hex   # keys the workdir part + sidecar
+        self.limit_kbps = int(limit_kbps or 0)
+        self.pacer = Pacer(self.limit_kbps * 1024)  # KB/s -> bytes/s
 
         self.final_url = url
         self.total = None
@@ -229,6 +233,7 @@ class Task:
                     off += len(data)
                     self.offsets[i] = off   # live progress, not just at slice end
                     self._bump()
+                    self.pacer.account(len(data), self)
                 self.offsets[i] = off
                 self._persist()
                 if off > end:
@@ -282,6 +287,7 @@ class Task:
                         off += len(data)
                         self._single_off = off   # live progress
                         self._bump()
+                        self.pacer.account(len(data), self)
                     self._single_off = off
                     self._persist()
                     if off > end:
@@ -310,6 +316,7 @@ class Task:
                             off += len(data)
                             self._single_off = off   # live progress
                             self._bump()
+                            self.pacer.account(len(data), self)
                     self._single_off = off
                     self._persist()
                     if off >= end:

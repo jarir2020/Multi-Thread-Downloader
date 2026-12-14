@@ -54,6 +54,21 @@ offsets; **Cancel** discards them. This is also what makes a
 crash-or-reboot recoverable. Re-adding the same URL is de-duplicated: it
 resumes the existing download instead of starting a second one.
 
+## Per-download speed limit
+
+Add a **Speed limit (KB/s)** in the Add-URLs dialog (blank = unlimited). The
+cap is enforced per download across all of its connections with a smooth
+token-bucket pacer, so `mt-cli URL --limit-kbps 2048` or the GUI both hold
+the transfer to roughly that rate.
+
+## Download history
+
+Finished downloads are appended to `~/.local/share/mtd/history.jsonl`
+(override with `MTD_DATA_DIR`). The **History…** button opens a searchable
+list (name, date, size, duration, average speed, save path) with **Retry**
+(re-adds the URL, respecting de-duplication), **Open file / Open folder**,
+and **Clear**.
+
 ## Per-download controls
 
 - **Right-click a row** (or select it and use the bottom buttons):

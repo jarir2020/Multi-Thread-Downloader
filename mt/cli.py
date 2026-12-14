@@ -124,6 +124,8 @@ def main(argv=None):
     ap.add_argument("-n", "--connections", type=int, default=8, help="connections (default 8)")
     ap.add_argument("--single", action="store_true", help="force single connection")
     ap.add_argument("--force-new", action="store_true", help="never resume, new filename")
+    ap.add_argument("--limit-kbps", type=int, default=0,
+                    help="per-download speed limit in KB/s (0 = unlimited)")
     args = ap.parse_args(argv)
 
     ctrl = [0]  # Ctrl-C count
@@ -142,7 +144,8 @@ def main(argv=None):
     all_ok = True
     for url in args.urls:
         task = Task(url, args.out, n=args.connections,
-                    single=args.single, force_new=args.force_new)
+                    single=args.single, force_new=args.force_new,
+                    limit_kbps=args.limit_kbps)
         sys.stderr.write(f"-> {url}\n")
         try:
             res = download(task, ctrl)
