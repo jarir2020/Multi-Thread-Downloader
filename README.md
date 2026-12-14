@@ -5,10 +5,9 @@ Multi-connection segmented HTTP/HTTPS downloads with live progress, speed,
 ETA, pause/resume, and restart-safe state. No dependencies: Python 3.10+
 stdlib only.
 
-**v0.2 — engine + CLI + GUI.** Duplicate-URL guard, live per-chunk progress,
-partials in `~/.cache/mtd`, restart-safe resume scan. See
-[PLAN-v0.1.md](PLAN-v0.1.md); the full feature spec lives in
-[Plan.md](Plan.md).
+**v0.3 — engine + CLI + GUI.** Browser bridge, categories, bulk delete,
+history, and per/global speed limits. See [PLAN-v0.1.md](PLAN-v0.1.md);
+the full feature spec lives in [Plan.md](Plan.md).
 
 ## Quick start
 
@@ -19,33 +18,28 @@ python3 -m mt
 # 8 connections, save to ~/Downloads
 python3 -m mt.cli "https://example.com/file.zip"
 
-# 16 connections, custom dir
-python3 -m mt.cli URL1 URL2 -o ~/Videos -n 16
-
-# force single connection / never resume an existing download
-python3 -m mt.cli URL --single
-python3 -m mt.cli URL --force-new
+# 16 connections, custom dir, 2 MB/s cap on this download
+python3 -m mt.cli URL1 URL2 -o ~/Videos -n 16 --limit-kbps 2048
 ```
 
 **Pause / resume:** `Ctrl-C` once pauses gracefully (state is persisted to a
-sidecar file next to the `.part` file). Re-run the same command to resume
-from where it left off. `Ctrl-C` again aborts and cleans up.
+sidecar in the workdir). Re-run the same command to resume from where it left
+off. `Ctrl-C` again aborts and cleans up.
 
 ## How it works
 
 - A probe request detects file size and `Range` support.
-- The partial file is preallocated **in a global workdir**
-  (`~/.cache/mtd`, override with `MTD_WORKDIR`), split into N byte slices;
-  each worker thread `seek`s into its slice — no separate merge step.
-- When the download finishes, the complete file is **moved** into your chosen
-  destination, so download folders only ever hold finished files and are
-  never bloated with `.part` chunks.
-- Servers without `Range` support automatically fall back to a single stream.
-- **Multi-connection check:** before splitting a download, MTD fires a few
-  parallel single-byte ranged requests to confirm the server actually
-  tolerates concurrent connections. It does (and supports byte ranges) →
-  multi-connection segmented download; it doesn't → single connection. This
-  is why some servers download fine but can't be split across connections.
+- **Multi-connection check:** MTD fires a few parallel single-byte ranged
+  requests to confirm the server tolerates concurrent connections. It does
+  (and supports byte ranges) → multi-connection segmented download; it
+  doesn't → single connection.
+- The partial file is preallocated **in a global workdir** (`~/.cache/mtd`,
+  override with `MTD_WORKDIR`) and split into N byte slices; each worker
+  thread `seek`s into its slice — no separate merge step.
+- When the download finishes, the complete file is **moved** into your
+  destination, so download folders only ever hold finished files.
+- Servers without `Range` support automatically fall back to a single
+  stream.
 - Per-slice offsets are persisted to a sidecar in the workdir, so an
   interrupted download (Ctrl-C, crash, reboot) resumes exactly where it
   stopped.
@@ -59,30 +53,6 @@ offsets; **Cancel** discards them. This is also what makes a
 crash-or-reboot recoverable. Re-adding the same URL is de-duplicated: it
 resumes the existing download instead of starting a second one.
 
-## Per-download speed limit
-
-Add a **Speed limit (KB/s)** in the Add-URLs dialog (blank = unlimited). The
-cap is enforced per download across all of its connections with a smooth
-leaky-bucket pacer, so `mt-cli URL --limit-kbps 2048` or the GUI both hold
-the transfer to roughly that rate.
-
-## Global bandwidth limit
-
-**Settings… → Global bandwidth limit** caps the *combined* throughput of all
-simultaneous downloads (blank = unlimited). It is enforced by a single
-shared leaky bucket that every worker consults alongside its per-download
-cap, so two 500 KB/s downloads can't together blow past a 600 KB/s global
-cap. The choice is persisted in `~/.local/share/mtd/settings.json` and shown
-in the top bar ("Global cap: …"). CLI: `mt-cli URL --global-kbps 512`.
-
-## Download history
-
-Finished downloads are appended to `~/.local/share/mtd/history.jsonl`
-(override with `MTD_DATA_DIR`). The **History…** button opens a searchable
-list (name, date, size, duration, average speed, save path) with **Retry**
-(re-adds the URL, respecting de-duplication), **Open file / Open folder**,
-and **Clear**.
-
 ## Per-download controls
 
 - **Right-click a row** (or select it and use the bottom buttons):
@@ -91,6 +61,8 @@ and **Clear**.
   - **Resume** — continues the paused download in place.
   - **Cancel & delete chunks** — stops *and* deletes the partial chunks;
     the next time you add the URL it starts from the beginning.
+  - **Delete record(s)…** — bulk-delete selected rows; optionally also
+    remove their finished files and their history entries.
 - The status bar notes when a server **does not support HTTP Range**
   (byte-range) requests: such downloads run as a single stream and can't be
   resumed — if interrupted they restart from 0. Servers with Range support
@@ -104,6 +76,53 @@ byte range, progress, %, speed and state — plus the final **combine & move**
 step that assembles the part file and moves it into your destination folder
 once every connection has finished. Single-connection downloads show one
 row; the header also reports whether the server accepts parallel ranges.
+
+## Per-download speed limit
+
+Add a **Speed limit (KB/s)** in the Add-URLs dialog (blank = unlimited). The
+cap is enforced per download across all of its connections with a smooth
+leaky-bucket pacer, so `mt-cli URL --limit-kbps 2048` or the GUI both hold
+the transfer to roughly that rate.
+
+## Global bandwidth limit
+
+**Settings… → Global bandwidth limit** caps the *combined* throughput of all
+simultaneous downloads (blank = unlimited). It is enforced by a single
+shared leaky bucket that every worker consults alongside its per-download
+cap. The choice is persisted in `~/.local/share/mtd/settings.json` and shown
+in the top bar ("Global cap: …"). CLI: `mt-cli URL --global-kbps 512`.
+
+## File categories
+
+With **Auto category** on (default; toggle it in the Add-URLs dialog or in
+Settings…), each new download is sorted by file type into the OS-standard
+folder — Documents / Music / Video / Pictures — with everything else going
+to the Downloads folder. Per-category destination folders can be overridden
+in **Settings… → Category folders**.
+
+## Browser integration
+
+The GUI runs a **localhost-only HTTP bridge** (default port 55510, shown in
+the top bar; change it in Settings…). A small browser extension
+(`extensions/mtd/` — Chrome / Edge / Firefox, Manifest V3) adds a
+right-click **“Download with MTD”** on links: it POSTs the URL to the
+bridge, which adds it to the download queue. The server binds to
+`127.0.0.1` only, so no network interface is exposed.
+
+Setup:
+1. In the browser, open `chrome://extensions` (or `about:addons`), enable
+   *Developer mode*, “Load unpacked” → select the `extensions/mtd` folder.
+2. Click the extension icon; confirm the port matches “Bridge: port …” in
+   the MTD top bar (default 55510). The Test button checks connectivity.
+3. Right-click any link → **Download with MTD**.
+
+## Download history
+
+Finished downloads are appended to `~/.local/share/mtd/history.jsonl`
+(override with `MTD_DATA_DIR`). The **History…** button opens a searchable
+list (name, date, size, duration, average speed, save path) with **Retry**
+(re-adds the URL, respecting de-duplication), **Open file / Open folder**,
+and **Clear**.
 
 ## Tests
 

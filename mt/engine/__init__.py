@@ -1,6 +1,6 @@
 from .task import Task
 from .net import DownloadError, RangeNotSupported, probe
-from . import bandwidth, history, pacer, state
+from . import bandwidth, categories, history, pacer, settings, state
 
 __all__ = ["Task", "DownloadError", "RangeNotSupported", "probe",
-           "bandwidth", "history", "pacer", "state"]
+           "bandwidth", "categories", "history", "pacer", "settings", "state"]

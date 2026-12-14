@@ -65,3 +65,33 @@ def clear():
         os.remove(history_path())
     except FileNotFoundError:
         pass
+
+
+def drop(urls):
+    """Remove records whose URL is in `urls`; rewrites the file atomically."""
+    urls = {u for u in (urls or []) if u}
+    if not urls:
+        return 0
+    kept, removed = [], 0
+    try:
+        with open(history_path()) as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return 0
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("url") in urls:
+            removed += 1
+            continue
+        kept.append(line)
+    tmp = history_path() + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(kept) + ("\n" if kept else ""))
+    os.replace(tmp, history_path())
+    return removed

@@ -1,12 +1,14 @@
 """GUI layout & font-metric regression tests (no clipped text or controls)."""
-
 import os
+import tempfile
 import tkinter as tk
 from tkinter import font, ttk
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 from mt.ui.app import App, COL_SAMPLES, HDR
+from mt.engine import Task, history, settings, categories
 
 
 def _has_display():
@@ -16,11 +18,37 @@ def _has_display():
 
 
 @unittest.skipUnless(_has_display(), "requires a GUI display")
-class TestUiLayout(unittest.TestCase):
+class _AppBase(unittest.TestCase):
+    """An App with an isolated data/work dir and no startup scan."""
+
+    settings_extra = {}
+
     def setUp(self):
+        import tempfile
+        self.data_dir = tempfile.mkdtemp()
+        self._env = mock.patch.dict(
+            os.environ, {"MTD_DATA_DIR": self.data_dir,
+                         "MTD_WORKDIR": tempfile.mkdtemp()})
+        self._env.start()
+        settings.set_many({"bridge_enabled": False, **self.settings_extra})
         self.root = tk.Tk()
         with patch("mt.ui.app.scan_resumable", return_value=[]):
             self.app = App(self.root)
+        self.root.update_idletasks()
+
+    def tearDown(self):
+        self.app._stop_bridge()
+        self._env.stop()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+
+@unittest.skipUnless(_has_display(), "requires a GUI display")
+class TestUiLayout(_AppBase):
+    def setUp(self):
+        super().setUp()
         self.item = self.app.tree.insert(
             "",
             "end",
@@ -37,12 +65,6 @@ class TestUiLayout(unittest.TestCase):
         )
         self.root.update_idletasks()
         self.root.update()
-
-    def tearDown(self):
-        try:
-            self.root.destroy()
-        except tk.TclError:
-            pass
 
     def test_row_height_covers_font_linespace(self):
         f_def = font.nametofont("TkDefaultFont")
@@ -99,6 +121,88 @@ class TestUiLayout(unittest.TestCase):
         self.assertGreaterEqual(add_btn.winfo_height(), add_btn.winfo_reqheight())
         self.assertLessEqual(add_btn.winfo_y() + add_btn.winfo_height(), dlg.winfo_height() + 1)
         dlg.destroy()
+
+
+@unittest.skipUnless(_has_display(), "requires a GUI display")
+class TestBulkDelete(_AppBase):
+    def test_delete_rows_files_history(self):
+        import tempfile
+        import time
+        dest = tempfile.mkdtemp()
+        url = "http://example.com/thing.bin"
+        t = Task(url, dest)
+        t.final_name = "thing.bin"
+        with open(os.path.join(dest, "thing.bin"), "wb") as f:
+            f.write(b"x" * 100)
+        history.record({"ts": time.time(), "url": url, "name": "thing.bin",
+                        "path": os.path.join(dest, "thing.bin"),
+                        "total": 100, "seconds": 1})
+        r = self.app._add_row(url, t, "done")
+        self.assertIn(url, [x.url for x in self.app.rows])
+
+        self.app._delete_selected([r], delete_files=True, delete_history=True)
+
+        self.assertNotIn(url, [x.url for x in self.app.rows])
+        self.assertFalse(os.path.exists(os.path.join(dest, "thing.bin")))
+        self.assertEqual(history.search(url), [])
+
+    def test_delete_without_files_keeps_file(self):
+        import tempfile
+        dest = tempfile.mkdtemp()
+        url = "http://example.com/keep.bin"
+        t = Task(url, dest)
+        t.final_name = "keep.bin"
+        with open(os.path.join(dest, "keep.bin"), "wb") as f:
+            f.write(b"x")
+        r = self.app._add_row(url, t, "done")
+        self.app._delete_selected([r], delete_files=False, delete_history=False)
+        self.assertTrue(os.path.exists(os.path.join(dest, "keep.bin")))
+
+
+@unittest.skipUnless(_has_display(), "requires a GUI display")
+class TestCategoryRouting(_AppBase):
+    def test_auto_category_routes_by_extension(self):
+        import tempfile
+        docs = tempfile.mkdtemp()
+        settings.set_many({"category_dirs": {categories.DOCUMENTS: docs},
+                           "auto_category": True})
+        self.app._add_urls(["https://x/a.pdf"], "/unused", 8, 0,
+                           auto_category=True)
+        self.assertEqual(self.app.rows[-1].task.save_dir, docs)
+
+    def test_no_auto_category_uses_given_dir(self):
+        out = tempfile.mkdtemp()
+        self.app._add_urls(["https://x/a.pdf"], out, 8, 0, auto_category=False)
+        self.assertEqual(self.app.rows[-1].task.save_dir, out)
+
+
+@unittest.skipUnless(_has_display(), "requires a GUI display")
+class TestBridge(_AppBase):
+    settings_extra = {"bridge_enabled": True, "bridge_port": 0}
+
+    def test_bridge_post_adds_row(self):
+        import json
+        import urllib.request
+        import time
+        self.assertIsNotNone(self.app.bridge, "bridge should be running")
+        port = self.app.bridge.port
+        url = "http://127.0.0.1:1/bridge-test.bin"  # unroutable on purpose:
+        # the row will fail its probe — we only assert it was created
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/download",
+            data=json.dumps({"url": url, "connections": 4}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            out = json.loads(r.read())
+        self.assertTrue(out["ok"])
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            self.root.update()          # run the bridge's scheduled Tk work
+            if any(x.url == url for x in self.app.rows):
+                break
+            time.sleep(0.1)
+        self.assertTrue(any(x.url == url for x in self.app.rows),
+                         "bridge did not add a row")
 
 
 if __name__ == "__main__":

@@ -8,9 +8,11 @@ import tkinter as tk
 from collections import deque
 from tkinter import filedialog, font, ttk
 
-from ..engine import Task, history
+from ..bridge import Bridge, DEFAULT_PORT
+from ..engine import Task, history, settings, categories
 from ..engine import bandwidth
-from ..engine.state import find_by_url, scan_resumable
+from ..engine import state as mstate
+from ..engine.state import find_by_url, name_from_url, scan_resumable
 
 MAX_ACTIVE = 3
 HIST = 3.0  # seconds of history kept for speed/ETA
@@ -85,11 +87,52 @@ class App:
         root.title("Multi-Thread Downloader")
         # Apply the persisted global bandwidth cap before any download starts.
         bandwidth.set_global_limit_kbps(bandwidth.load_persisted(), persist=False)
+        self.bridge = None
+        self._bridge_q = queue.Queue()
         self._configure_metrics()
         self._build_ui()
         self._apply_geometry()
         self._scan_resumable()
+        self._start_bridge()
         root.after(POLL_MS, self._poll)
+
+        def _on_close():
+            self._stop_bridge()
+            root.destroy()
+
+        root.protocol("WM_DELETE_WINDOW", _on_close)
+
+    # ---------- browser bridge ----------
+
+    def _start_bridge(self):
+        enabled = bool(settings.get("bridge_enabled", True))
+        port = int(settings.get("bridge_port", DEFAULT_PORT))
+        if not enabled:
+            return
+        b = Bridge(self._on_bridge_download, port)
+        try:
+            b.start()
+        except OSError:
+            b.stop()
+            return
+        self.bridge = b
+        self.lbl_bridge.config(text=f"Bridge: port {b.port}")
+
+    def _stop_bridge(self):
+        if self.bridge:
+            self.bridge.stop()
+            self.bridge = None
+
+    def _on_bridge_download(self, payload):
+        """Called on the bridge's thread — must NOT touch Tk. Enqueue the
+        request; the main-thread poll loop drains it and adds the row."""
+        self._bridge_q.put({
+            "url": payload["url"],
+            "save_dir": payload.get("save_dir") or DEFAULT_DIR,
+            "connections": int(payload.get("connections") or 8),
+            "limit_kbps": int(payload.get("limit_kbps") or 0),
+        })
+        return {"accepted": True}
 
     # ---------- UI ----------
 
@@ -147,6 +190,9 @@ class App:
             text=("unlimited" if bandwidth.get_global_limit_kbps() == 0
                   else f"{bandwidth.get_global_limit_kbps()} KB/s"))
         self.lbl_global.pack(side="left")
+        self.lbl_bridge = ttk.Label(self._top_stats, text="Bridge: off",
+                                     foreground="#666")
+        self.lbl_bridge.pack(side="left", padx=(16, 0))
 
         self._reflow_top(stacked=False)
         self._top.bind("<Configure>", lambda e: e.width > 1 and self._on_top_configure(e.width))
@@ -162,6 +208,8 @@ class App:
         for txt, cmd in (("Pause", self._pause_sel), ("Resume", self._resume_sel),
                          ("Cancel", self._cancel_sel)):
             ttk.Button(self._row2, text=txt, command=cmd).pack(side="left", padx=(0, 8))
+        ttk.Button(self._row2, text="Delete…",
+                   command=self._delete_dialog).pack(side="left", padx=(8, 0))
         ttk.Button(self._row2, text="Connections…",
                    command=self._connections_window).pack(side="left", padx=(8, 0))
 
@@ -193,6 +241,8 @@ class App:
                               command=self._resume_sel)
         self.menu.add_command(label="Cancel & delete chunks",
                                command=self._cancel_sel)
+        self.menu.add_command(label="Delete record(s)…",
+                              command=self._delete_dialog)
         self.menu.add_separator()
         self.menu.add_command(label="View connections…",
                               command=self._connections_window)
@@ -278,7 +328,8 @@ class App:
                 lim_kbps = int(lim) if lim else 0
             except ValueError:
                 lim_kbps = 0
-            if self._enqueue(txt, out, conns.get(), lim_kbps):
+            if self._enqueue(txt, out, conns.get(), lim_kbps,
+                             auto_category=auto_cat.get()):
                 d.destroy()
 
         ttk.Button(d, text="Add", command=add).pack(
@@ -321,6 +372,14 @@ class App:
         ttk.Entry(lrow, textvariable=limit, width=6).pack(side="left", padx=(4, 6))
         ttk.Label(lrow, text="blank = no limit").pack(side="left")
 
+        auto_cat = tk.BooleanVar(value=bool(settings.get("auto_category", True)))
+        ttk.Checkbutton(
+            f,
+            text="Sort into category folders (Documents / Music / Video / "
+                 "Pictures, else Downloads)",
+            variable=auto_cat,
+        ).pack(anchor="w", pady=(2, 0))
+
         d.update_idletasks()
         sw = d.winfo_screenwidth()
         sh = d.winfo_screenheight()
@@ -350,10 +409,12 @@ class App:
         self.rows.append(r)
         return r
 
-    def _add_urls(self, urls, out_dir, n=8, limit_kbps=0):
+    def _add_urls(self, urls, out_dir, n=8, limit_kbps=0, auto_category=False):
         """Add URL(s) to the table: dedupe against existing rows, adopt any
-        interrupted work found in the workdir. Returns (added, resumed, skipped)."""
-        os.makedirs(out_dir, exist_ok=True)
+        interrupted work found in the workdir. When ``auto_category`` is set,
+        each URL's destination is chosen by its file's category instead of
+        ``out_dir``. Returns (added, resumed, skipped)."""
+        overrides = settings.get("category_dirs") or {}
         known = {r.url for r in self.rows}
         added = resumed = skipped = 0
         for u in urls:
@@ -369,17 +430,30 @@ class App:
                 if t:
                     self._add_row(u, t, "interrupted")
                     resumed += 1
+                else:
+                    skipped += 1
+                continue
+            if auto_category:
+                dest = categories.destination_for(
+                    name_from_url(u), overrides)
             else:
-                self._add_row(u, Task(u, out_dir, n=n, q=self.q,
-                                      limit_kbps=limit_kbps), "queued")
-                added += 1
+                dest = out_dir
+            os.makedirs(dest, exist_ok=True)
+            self._add_row(u, Task(u, dest, n=n, q=self.q,
+                                   limit_kbps=limit_kbps), "queued")
+            added += 1
         return added, resumed, skipped
 
-    def _enqueue(self, txt, out_dir, n, limit_kbps=0):
+    def _enqueue(self, txt, out_dir, n, limit_kbps=0, auto_category=False):
         urls = [u.strip() for u in txt.get("1.0", "end").splitlines() if u.strip()]
         if not urls:
             return False
-        added, resumed, skipped = self._add_urls(urls, out_dir, n, limit_kbps)
+        if auto_category:
+            settings.set_many({"auto_category": True})
+        else:
+            settings.set_many({"auto_category": False})
+        added, resumed, skipped = self._add_urls(
+            urls, out_dir, n, limit_kbps, auto_category)
         msgs = []
         if added:
             msgs.append(f"added {added}")
@@ -464,6 +538,64 @@ class App:
                 r.task.cancel()
                 r.status = "canceling"
         self.status.config(text="Canceling…")
+
+    def _delete_dialog(self):
+        sel = self._selected()
+        if not sel:
+            self.status.config(text="Select one or more rows to delete")
+            return
+        d = tk.Toplevel(self.root)
+        d.title("Delete downloads")
+        d.transient(self.root)
+        d.grab_set()
+        f = ttk.Frame(d, padding=14)
+        f.pack(fill="both", expand=True)
+        n_files = sum(1 for r in sel if r.status == "done"
+                      and r.task and r.task.final_name and os.path.exists(
+                          os.path.join(r.task.save_dir, r.task.final_name)))
+        ttk.Label(f, text=f"Delete {len(sel)} download record(s)?",
+                  anchor="w").pack(anchor="w")
+        del_files = tk.BooleanVar(value=False)
+        del_hist = tk.BooleanVar(value=False)
+        if n_files:
+            ttk.Checkbutton(f, text=f"Also delete {n_files} finished file(s)",
+                            variable=del_files).pack(anchor="w")
+        ttk.Checkbutton(f, text="Also remove from history",
+                        variable=del_hist).pack(anchor="w")
+
+        def ok():
+            self._delete_selected(sel, del_files.get(), del_hist.get())
+            d.destroy()
+
+        btns = ttk.Frame(d)
+        btns.pack(fill="x", pady=(10, 0))
+        ttk.Button(btns, text="Delete", command=ok).pack(side="right")
+        ttk.Button(btns, text="Cancel", command=d.destroy).pack(side="right", padx=(0, 8))
+
+    def _delete_selected(self, rows, delete_files=False, delete_history=False):
+        """Remove rows; optionally delete finished files and history records."""
+        removed = 0
+        for r in rows:
+            if r.item:
+                self.tree.delete(r.item)
+            self.rows.remove(r)
+            removed += 1
+            t = r.task
+            if t is None:
+                continue
+            if delete_files and r.status == "done" and t.final_name:
+                p = os.path.join(t.save_dir, t.final_name)
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        if delete_history:
+            history.drop([r.url for r in rows])
+        self.status.config(
+            text=f"Deleted {removed} record(s)"
+                 + (" (files included)" if delete_files else "")
+                 + (" (history included)" if delete_history else ""))
 
     def _open_selected(self):
         for r in self._selected():
@@ -569,7 +701,10 @@ class App:
                 "done": f"Combine & move: complete ✓  →  {dest}",
                 "canceled": "Combine & move: canceled",
             }[mv["state"]])
-            w.after(500, refresh)
+            try:
+                w.after(500, refresh)
+            except tk.TclError:
+                return                  # window closed
 
         refresh()
         return w
@@ -584,31 +719,110 @@ class App:
         f = ttk.Frame(d, padding=14)
         f.pack(fill="both", expand=True)
 
+        # --- global bandwidth ---
+        sec = ttk.LabelFrame(f, text="Bandwidth")
+        sec.pack(fill="x")
+        inner = ttk.Frame(sec, padding=6)
+        inner.pack(fill="x")
         cur = bandwidth.get_global_limit_kbps()
         glbl = tk.StringVar(value=str(cur) if cur else "")
-        ttk.Label(f, text="Global bandwidth limit (KB/s):").pack(anchor="w")
-        row = ttk.Frame(f)
-        row.pack(anchor="w", pady=(4, 6))
-        ttk.Entry(row, textvariable=glbl, width=10).pack(side="left")
-        ttk.Label(row, text="blank = unlimited (applies to all downloads at once)").pack(
+        ttk.Label(inner, text="Global limit (KB/s), blank = unlimited:").pack(anchor="w")
+        inner2 = ttk.Frame(inner)
+        inner2.pack(anchor="w")
+        ttk.Entry(inner2, textvariable=glbl, width=10).pack(side="left")
+        ttk.Label(inner2, text="applies to all downloads at once").pack(
             side="left", padx=(8, 0))
+
+        # --- categories ---
+        csec = ttk.LabelFrame(f, text="Category folders")
+        csec.pack(fill="x", pady=(10, 0))
+        cinner = ttk.Frame(csec, padding=6)
+        cinner.pack(fill="x")
+        defaults = categories.default_dirs()
+        overrides = settings.get("category_dirs") or {}
+        cat_vars = {}
+        for cat in categories.CATEGORIES:
+            row = ttk.Frame(cinner)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=f"{categories.label(cat)}:", width=10).pack(
+                side="left")
+            v = tk.StringVar(value=overrides.get(cat) or defaults[cat])
+            cat_vars[cat] = v
+            ttk.Entry(row, textvariable=v, width=40).pack(side="left", fill="x",
+                                                          expand=True)
+            ttk.Button(row, text="…", width=3,
+                       command=lambda var=v: var.set(
+                           filedialog.askdirectory(
+                               parent=d, initialdir=var.get() or os.path.expanduser("~"))
+                           or var.get())).pack(side="left", padx=(4, 0))
+        auto_var = tk.BooleanVar(value=bool(settings.get("auto_category", True)))
+        ttk.Checkbutton(cinner, text="Sort new downloads into category folders",
+                        variable=auto_var).pack(anchor="w", pady=(6, 0))
+
+        # --- browser bridge ---
+        bsec = ttk.LabelFrame(f, text="Browser integration")
+        bsec.pack(fill="x", pady=(10, 0))
+        binner = ttk.Frame(bsec, padding=6)
+        binner.pack(fill="x")
+        br_en = tk.BooleanVar(value=bool(settings.get("bridge_enabled", True)))
+        ttk.Checkbutton(binner, text="Enable browser bridge (localhost only)",
+                        variable=br_en).pack(anchor="w")
+        br_port = tk.StringVar(
+            value=str(settings.get("bridge_port", DEFAULT_PORT)))
+        pro = ttk.Frame(binner)
+        pro.pack(anchor="w", pady=(4, 0))
+        ttk.Label(pro, text="Port:").pack(side="left")
+        ttk.Entry(pro, textvariable=br_port, width=7).pack(side="left", padx=(4, 8))
+        ttk.Label(pro, text="point your browser extension at this port").pack(
+            side="left")
 
         def save():
             raw = glbl.get().strip()
             try:
                 kbps = int(raw) if raw else 0
             except ValueError:
-                kbps = cur
+                kbps = bandwidth.get_global_limit_kbps()
             bandwidth.set_global_limit_kbps(kbps)
             self.lbl_global.config(
                 text=("unlimited" if kbps == 0 else f"{kbps} KB/s"))
-            self.status.config(
-                text=("Global bandwidth limit set to unlimited" if kbps == 0
-                      else f"Global bandwidth limit set to {kbps} KB/s"))
+
+            settings.set_many({
+                "auto_category": bool(auto_var.get()),
+                "category_dirs": {c: v.get().strip()
+                                  for c, v in cat_vars.items() if v.get().strip()},
+            })
+
+            was_enabled = self.bridge is not None
+            new_enabled = bool(br_en.get())
+            try:
+                new_port = int(br_port.get().strip() or 0) or DEFAULT_PORT
+            except ValueError:
+                new_port = DEFAULT_PORT
+            settings.set_many({"bridge_enabled": new_enabled,
+                               "bridge_port": new_port})
+            self._apply_bridge_setting(new_enabled, new_port, was_enabled)
+            self.status.config(text="Settings saved")
             d.destroy()
 
         ttk.Button(d, text="Save", command=save).pack(
-            side="bottom", fill="x", padx=14, pady=(0, 12))
+            side="bottom", fill="x", padx=14, pady=(10, 12))
+
+    def _apply_bridge_setting(self, enabled, port, was_running):
+        """(Re)start or stop the browser bridge to match the settings dialog."""
+        if was_running and not enabled:
+            self._stop_bridge()
+            self.lbl_bridge.config(text="Bridge: off")
+            return
+        if not was_running and enabled:
+            b = Bridge(self._on_bridge_download, port)
+            try:
+                b.start()
+            except OSError:
+                b.stop()
+                self.lbl_bridge.config(text="Bridge: off (port busy?)")
+                return
+            self.bridge = b
+            self.lbl_bridge.config(text=f"Bridge: port {b.port}")
 
     # ---------- history ----------
 
@@ -713,6 +927,14 @@ class App:
         return sum(1 for r in self.rows if r.status == "downloading")
 
     def _poll(self):
+        # drain browser-bridge requests (thread-safe queue, Tk on main thread)
+        try:
+            while True:
+                req = self._bridge_q.get_nowait()
+                self._add_urls([req["url"]], req["save_dir"], req["connections"],
+                               req["limit_kbps"], auto_category=False)
+        except queue.Empty:
+            pass
         try:
             while True:
                 etype, task, kw = self.q.get_nowait()
@@ -730,7 +952,10 @@ class App:
         for r in self.rows:
             self._refresh(r)
         self._refresh_counts()
-        self.root.after(POLL_MS, self._poll)
+        try:
+            self.root.after(POLL_MS, self._poll)
+        except tk.TclError:
+            return                      # window already closed
 
     def _on_event(self, etype, task, kw):
         r = next((x for x in self.rows if x.task is task), None)
