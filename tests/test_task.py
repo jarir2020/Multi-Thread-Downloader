@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from mt.engine import Task
+from mt.engine import net
 from mt.engine import state as mstate
 
 SIZE = 16 << 20        # 16 MiB
@@ -59,16 +60,39 @@ class RangeHandler(http.server.BaseHTTPRequestHandler):
                 time.sleep(THROTTLE)
 
 
+class NoRangeHandler(http.server.BaseHTTPRequestHandler):
+    """A server that ignores Range: always 200 + full body, no Accept-Ranges."""
+
+    def log_message(self, *a):
+        pass
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(SIZE))
+        self.end_headers()
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(SIZE))
+        self.end_headers()
+        for off in range(0, SIZE, CHUNK):
+            self.wfile.write(content(off, CHUNK))
+
+
 class TestTask(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = http.server.HTTPServer(("127.0.0.1", 0), RangeHandler)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}/f.bin"
+        cls.nor_server = http.server.HTTPServer(("127.0.0.1", 0), NoRangeHandler)
+        threading.Thread(target=cls.nor_server.serve_forever, daemon=True).start()
+        cls.url_nor = f"http://127.0.0.1:{cls.nor_server.server_address[1]}/f.bin"
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.nor_server.shutdown()
 
     def setUp(self):
         # each test gets its own workdir so partials/sidecars never cross
@@ -89,6 +113,37 @@ class TestTask(unittest.TestCase):
         self.assertEqual(self.expected(d), content(0, SIZE))
         self.assertFalse(os.path.exists(os.path.join(d, "f.bin.mtdl.json")))
         self.assertFalse(os.path.exists(os.path.join(d, "f.bin.part")))
+
+    def test_parallel_ok_range_server(self):
+        """The range-capable server must pass the parallel-connection check."""
+        self.assertTrue(net.parallel_ok(self.url, SIZE, 4))
+
+    def test_parallel_ok_false_for_no_range_server(self):
+        """A server that ignores Range must fail the parallel check."""
+        self.assertFalse(net.parallel_ok(self.url_nor, SIZE, 4))
+
+    def test_no_range_server_falls_back_to_single(self):
+        d = tempfile.mkdtemp()
+        t = Task(self.url_nor, d, n=4)
+        self.assertTrue(t.start())
+        self.assertFalse(t.range_ok, "no-range server detected as range-capable")
+        self.assertFalse(t.parallel_supported)
+        self.assertEqual(t.mode, "single", "must fall back to one connection")
+        self.assertEqual(t.connections_used, 1)
+        self.assertEqual(self.expected(d), content(0, SIZE))
+
+    def test_range_server_uses_multiple_connections(self):
+        d = tempfile.mkdtemp()
+        t = Task(self.url, d, n=4, force_new=True)
+        self.assertTrue(t.start())
+        self.assertTrue(t.range_ok)
+        self.assertTrue(t.parallel_supported, "range server should allow parallel")
+        self.assertEqual(t.mode, "segments")
+        self.assertEqual(t.connections_used, 4)
+        # per-connection view should report all four complete
+        self.assertEqual(len(t.connections_view()), 4)
+        self.assertTrue(all(c["state"] == "done" for c in t.connections_view()))
+        self.assertEqual(t.merge_view()["state"], "done")
 
     def test_pause_resume(self):
         d = tempfile.mkdtemp()

@@ -41,6 +41,11 @@ from where it left off. `Ctrl-C` again aborts and cleans up.
   destination, so download folders only ever hold finished files and are
   never bloated with `.part` chunks.
 - Servers without `Range` support automatically fall back to a single stream.
+- **Multi-connection check:** before splitting a download, MTD fires a few
+  parallel single-byte ranged requests to confirm the server actually
+  tolerates concurrent connections. It does (and supports byte ranges) →
+  multi-connection segmented download; it doesn't → single connection. This
+  is why some servers download fine but can't be split across connections.
 - Per-slice offsets are persisted to a sidecar in the workdir, so an
   interrupted download (Ctrl-C, crash, reboot) resumes exactly where it
   stopped.
@@ -81,6 +86,15 @@ and **Clear**.
   (byte-range) requests: such downloads run as a single stream and can't be
   resumed — if interrupted they restart from 0. Servers with Range support
   are split across the chosen number of connections.
+
+## Per-connection progress view
+
+**Connections…** (bottom bar) or right-click → *View connections…* opens a
+live window for the selected download: one row per connection showing its
+byte range, progress, %, speed and state — plus the final **combine & move**
+step that assembles the part file and moves it into your destination folder
+once every connection has finished. Single-connection downloads show one
+row; the header also reports whether the server accepts parallel ranges.
 
 ## Tests
 

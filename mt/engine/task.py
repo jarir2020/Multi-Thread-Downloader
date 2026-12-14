@@ -48,6 +48,8 @@ class Task:
         self.error = None
         self.state = None
         self._resuming = False
+        self.parallel_supported = None   # set by _detect_mode after the probe
+        self.slice_stats = []           # per-connection progress, for the UI
         self._part = None
         self._fd = None
         self._started_at = None
@@ -63,6 +65,67 @@ class Task:
         return sum(max(o - s, 0) for o, (s, e) in
                    zip(self.offsets, slices.compute_slices(self.total or 0, self.n))
                    if o > s)
+
+    # ---------- per-connection view (for the Connections window) ----------
+
+    @property
+    def connections_used(self):
+        return self.n if self.mode == "segments" else 1
+
+    def _conn_state(self, done, end):
+        if done > end:
+            return "done"
+        if self._stop.is_set():
+            return "canceled"
+        if self._paused.is_set():
+            return "paused"
+        return "active" if self._started_at else "waiting"
+
+    def connections_view(self):
+        """One entry per active connection plus its byte range, progress and
+        current speed; a single entry when running single-stream."""
+        out = []
+        if self.mode == "segments" and self.total:
+            for i, (s, e) in enumerate(slices.compute_slices(self.total, self.n)):
+                st = self.slice_stats[i] if i < len(self.slice_stats) else {}
+                span = e - s + 1
+                done = max(self.offsets[i] - s, 0) if i < len(self.offsets) else 0
+                out.append({
+                    "idx": i + 1, "start": s, "end": e, "done": done, "span": span,
+                    "pct": (100.0 * done / span) if span else 0.0,
+                    "speed": st.get("speed", 0.0),
+                    "state": self._conn_state(self.offsets[i], e)
+                              if i < len(self.offsets) else "waiting",
+                })
+            return out
+        # single stream (or not probed yet): one logical connection
+        total = self.total or 0
+        done = self._single_off
+        st = self.slice_stats[0] if self.slice_stats else {}
+        out.append({
+            "idx": 1, "start": 0, "end": total - 1 if total else 0, "done": done,
+            "span": total, "pct": (100.0 * done / total) if total else 0.0,
+            "speed": st.get("speed", 0.0),
+            "state": self._conn_state(done, total - 1) if total else "waiting",
+        })
+        return out
+
+    def merge_view(self):
+        """State of the final combine-&-move step into the destination folder."""
+        if self.mode == "segments" and self.total:
+            all_done = all(o > e for o, (s, e) in
+                           zip(self.offsets, slices.compute_slices(self.total, self.n)))
+        else:
+            all_done = (self.total is not None and self._single_off >= self.total) \
+                or self._all_done.is_set()
+        if self._finished.is_set():
+            state = "canceled" if self._stop.is_set() else "done"
+        elif all_done:
+            state = "merging"
+        else:
+            state = "pending"
+        return {"state": state, "all_done": all_done,
+                "dest": self.final_name or ""}
 
     # ---------- control ----------
 
@@ -126,6 +189,7 @@ class Task:
             pr = net.probe(self.url)
             self.final_url = pr.url
             self.total, self.range_ok = pr.total, pr.range_ok
+            self._detect_mode()
 
             resume_st = None
             if not self.force_new:
@@ -166,19 +230,47 @@ class Task:
         self._finish()
         return True
 
+    def _detect_mode(self):
+        """Decide multi-connection vs single by checking the server actually
+        honours concurrent ranged GETs. Single is forced when the user asked,
+        the server lacks Range, size is unknown, or parallel ranges are rejected."""
+        if self.single:
+            self.parallel_supported = False
+        elif self.range_ok and self.total is not None:
+            self.parallel_supported = net.parallel_ok(self.final_url, self.total, self.n)
+        else:
+            self.parallel_supported = False
+
     def _init_state(self):
         name = state.pick_final_name(self.url, self.save_dir)
         self.final_name = name
-        if self.single or not self.range_ok or self.total is None:
-            self.mode = "single"
-        else:
-            self.mode = "segments"
+        use_single = (self.single or not self.range_ok or self.total is None
+                      or not self.parallel_supported)
+        self.mode = "single" if use_single else "segments"
         self.state = state.new_state(self.url, self.final_url, self.total,
                                      self.range_ok, self.final_name,
                                      self.n if self.mode == "segments" else 1,
                                      self.mode, self.token, self.save_dir)
         self.offsets = [0] * len(self.state["resume"])
+        self._new_slice_stats()
         self._open_part(fresh=True)
+
+    def _new_slice_stats(self):
+        cnt = max(1, len(self.offsets) if self.mode == "segments" else 1)
+        now = time.time()
+        self.slice_stats = [{"bytes": 0, "base": 0, "t": now, "speed": 0.0}
+                            for _ in range(cnt)]
+
+    def _note_slice(self, i, nb):
+        """Record nb bytes written by connection i; keep a ~0.5 s rolling speed."""
+        st = self.slice_stats[i]
+        st["bytes"] += nb
+        now = time.time()
+        if now - st["t"] >= 0.5:
+            span = now - st["t"]
+            st["speed"] = (st["bytes"] - st["base"]) / span if span > 0 else 0.0
+            st["t"] = now
+            st["base"] = st["bytes"]
 
     def _adopt_state(self, st):
         self.token = st["token"]
@@ -192,6 +284,7 @@ class Task:
         self.state = st
         self.offsets = list(st.get("resume") or [0] * self.n)
         self._single_off = st.get("single_offset") or 0
+        self._new_slice_stats()
         self._open_part(fresh=False)
         self._persist()
 
@@ -199,9 +292,13 @@ class Task:
         p = state.part_path(self.token)
         fd = os.open(p, os.O_CREAT | os.O_RDWR)
         if fresh:
-            # Brand-new token: ftruncate also clears any stale bytes from a
-            # previous run under this exact token.
-            os.ftruncate(fd, self.total or 0)
+            if self.mode == "segments" and self.total:
+                # reserve the full file so in-slice pwrite seeks land in place
+                os.ftruncate(fd, self.total)
+            else:
+                # single stream grows naturally (a preallocated zero region
+                # would corrupt a plain-GET append)
+                os.ftruncate(fd, 0)
         elif self.total:
             os.ftruncate(fd, self.total)
         self._part = p
@@ -233,6 +330,7 @@ class Task:
                     off += len(data)
                     self.offsets[i] = off   # live progress, not just at slice end
                     self._bump()
+                    self._note_slice(i, len(data))
                     self.pacer.account(len(data), self)
                 self.offsets[i] = off
                 self._persist()
@@ -287,6 +385,7 @@ class Task:
                         off += len(data)
                         self._single_off = off   # live progress
                         self._bump()
+                        self._note_slice(0, len(data))
                         self.pacer.account(len(data), self)
                     self._single_off = off
                     self._persist()
@@ -316,6 +415,7 @@ class Task:
                             off += len(data)
                             self._single_off = off   # live progress
                             self._bump()
+                            self._note_slice(0, len(data))
                             self.pacer.account(len(data), self)
                     self._single_off = off
                     self._persist()

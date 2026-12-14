@@ -151,6 +151,8 @@ class App:
         for txt, cmd in (("Pause", self._pause_sel), ("Resume", self._resume_sel),
                          ("Cancel", self._cancel_sel)):
             ttk.Button(self._row2, text=txt, command=cmd).pack(side="left", padx=(0, 8))
+        ttk.Button(self._row2, text="Connections…",
+                   command=self._connections_window).pack(side="left", padx=(8, 0))
 
         body = ttk.Frame(self.root)
         body.pack(side="top", fill="both", expand=True, padx=8, pady=4)
@@ -181,6 +183,8 @@ class App:
         self.menu.add_command(label="Cancel & delete chunks",
                                command=self._cancel_sel)
         self.menu.add_separator()
+        self.menu.add_command(label="View connections…",
+                              command=self._connections_window)
         self.menu.add_command(label="Open file", command=self._open_selected)
         self.menu.add_command(label="Open folder",
                               command=self._open_folder_selected)
@@ -472,6 +476,92 @@ class App:
             self.tree.selection_clear(0, "end")
             self.tree.selection_set(item)
         self.menu.tk_popup(event.x_root, event.y_root)
+
+    # ---------- connections window ----------
+
+    def _pick_row_for_view(self):
+        sel = self._selected()
+        if sel:
+            return sel[0]
+        return next((r for r in self.rows if r.task and r.status in
+                     ("downloading", "queued", "paused", "interrupted")), None)
+
+    def _connections_window(self):
+        r = self._pick_row_for_view()
+        if r is None or r.task is None:
+            self.status.config(text="Select a download to view its connections")
+            return
+        task = r.task
+        w = tk.Toplevel(self.root)
+        w.title(f"Connections — {r.name}")
+        w.transient(self.root)
+        w.resizable(True, True)
+        f = ttk.Frame(w, padding=10)
+        f.pack(fill="both", expand=True)
+
+        mode_txt = (f"{task.connections_used} parallel connection(s)"
+                    if task.mode == "segments" else "single connection")
+        range_txt = ("range/resume: yes" if task.range_ok
+                     else "range/resume: NO — restarts from 0 if interrupted")
+        parallel_txt = ""
+        if task.parallel_supported is False and task.mode == "single":
+            parallel_txt = "   ·   server rejected parallel ranges"
+        note = ttk.Label(f, text=f"{mode_txt}   ·   {range_txt}{parallel_txt}", anchor="w")
+        note.pack(fill="x", anchor="w", pady=(0, 6))
+
+        cols = ("conn", "range", "prog", "pct", "speed", "state")
+        tv = ttk.Treeview(f, columns=cols, show="headings", height=10)
+        for c, t, wd in (("conn", "#", 40), ("range", "Byte range", 150),
+                         ("prog", "Progress", 150), ("pct", "%", 55),
+                         ("speed", "Speed", 90), ("state", "State", 80)):
+            tv.heading(c, text=t)
+            tv.column(c, width=wd, anchor="w")
+        vsb = ttk.Scrollbar(f, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=vsb.set)
+        tv.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="left", fill="y")
+
+        merge_lbl = ttk.Label(f, text="", anchor="w")
+        merge_lbl.pack(fill="x", anchor="w", pady=(6, 0))
+
+        w.task_ref = task
+        w.tv, w.merge_lbl, w.note = tv, merge_lbl, note
+
+        def refresh():
+            if not w.winfo_exists():
+                return
+            mode_txt = (f"{task.connections_used} parallel connection(s)"
+                        if task.mode == "segments" else "single connection")
+            range_txt = ("range/resume: yes" if task.range_ok
+                         else "range/resume: NO — restarts from 0 if interrupted")
+            parallel_txt = ("   ·   server rejected parallel ranges"
+                            if task.parallel_supported is False and task.mode == "single"
+                            else "")
+            note.config(text=f"{mode_txt}   ·   {range_txt}{parallel_txt}")
+            conns = task.connections_view()
+            tv.delete(*tv.get_children())
+            for c in conns:
+                tv.insert("", "end", values=(
+                    c["idx"],
+                    f"{_human(c['start'])} – {_human(c['end'])}",
+                    f"{_human(c['done'])} / {_human(c['span'])}" if c["span"] else "—",
+                    f"{c['pct']:.1f}%",
+                    _human(c["speed"]) + "/s" if c["speed"] > 0 else "—",
+                    c["state"]))
+            mv = task.merge_view()
+            dest = (os.path.join(task.save_dir, mv["dest"])
+                    if mv["dest"] else task.save_dir)
+            merge_lbl.config(text={
+                "pending": f"Combine & move: waiting for all connections → "
+                           f"{mv['dest'] or '…'}",
+                "merging": f"Combine & move: assembling final file → {mv['dest']} …",
+                "done": f"Combine & move: complete ✓  →  {dest}",
+                "canceled": "Combine & move: canceled",
+            }[mv["state"]])
+            w.after(500, refresh)
+
+        refresh()
+        return w
 
     # ---------- history ----------
 

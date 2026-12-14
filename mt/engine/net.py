@@ -163,6 +163,40 @@ class RangeStream:
                 pass
 
 
+def parallel_ok(final_url, total, n, user_agent=USER_AGENT):
+    """Best-effort check that the server tolerates up to `n` *concurrent*
+    ranged GETs (true multi-connection). Fires a few single-byte ranged
+    requests in parallel; a definitive "range ignored" answer (HTTP 200 for a
+    non-zero offset) means the server won't do parallel ranges, so we fall
+    back to a single connection. Transient network errors do NOT force a
+    single connection. Returns True (default) unless the server proves it
+    cannot honour our ranges."""
+    import concurrent.futures
+
+    k = max(1, min(int(n), 4))
+
+    def one(i):
+        off = 0 if not total else min(total - 1, (total // k) * i)
+        try:
+            s = RangeStream(final_url, off, off, user_agent)
+            ok = (s.start == off) or (off == 0)   # 206 echo, or 200 at offset 0
+            s.close()
+            return ok
+        except RangeNotSupported:
+            return False        # definitive: server ignored our Range
+        except Exception:
+            return True         # transient; don't punish the download
+        finally:
+            pass
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=k) as ex:
+            results = list(ex.map(one, range(k)))
+    except Exception:
+        return True
+    return all(results)
+
+
 class _EmptyBody:
     def read(self, n):
         return b""
