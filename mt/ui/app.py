@@ -9,7 +9,7 @@ from collections import deque
 from tkinter import filedialog, font, ttk
 
 from ..bridge import Bridge, DEFAULT_PORT
-from ..engine import Task, history, settings, categories
+from ..engine import Task, history, settings, categories, grabber, streamer
 from ..engine import bandwidth
 from ..engine import state as mstate
 from ..engine import media
@@ -109,6 +109,7 @@ class App:
         _net.set_proxy(settings.get("proxy"))
         self.bridge = None
         self._bridge_q = queue.Queue()
+        self._stream_q = queue.Queue()
         theme_mod.apply(self.theme_name, self.root)   # pick the ttk theme first
         self._configure_metrics()
         self._build_ui()
@@ -183,7 +184,8 @@ class App:
         port = int(settings.get("bridge_port", DEFAULT_PORT))
         if not enabled:
             return
-        b = Bridge(self._on_bridge_download, port)
+        b = Bridge(self._on_bridge_download, port,
+                   on_stream=self._on_bridge_stream)
         try:
             b.start()
         except OSError:
@@ -208,6 +210,39 @@ class App:
             "name_hint": payload.get("filename"),
         })
         return {"accepted": True}
+
+    def _on_bridge_stream(self, payload):
+        """Stream-capture request from the extension (bridge thread).
+        Enqueued; the poll loop applies it on the Tk main thread."""
+        self._stream_q.put(payload)
+        return {"accepted": True}
+
+    def _stream_op(self, p):
+        """Apply one /stream/<op> payload on the main thread. The GUI row is
+        created here (the stream task has no worker thread of its own)."""
+        op = p.get("op")
+        sstore = streamer.store()
+        if op == "start":
+            task = sstore.start(p["id"], p.get("name") or p["id"],
+                                p.get("kind", "mse"), p.get("save_dir"),
+                                q=self.q, seg_ext=p.get("seg_ext"))
+            r = Row(task.url)
+            r.task = task
+            ic = _glyph(task.name)
+            r.item = self.tree.insert("", "end",
+                                      values=(ic, task.name, "—", "0 B", "?",
+                                              "—", "—", "streaming", task.url))
+            r.status = "streaming"
+            self.rows.append(r)
+            self._retag_row(r)
+            self.status.config(text=f"Capturing stream: {task.name} "
+                                    f"(browser playback keeps running)")
+        elif op == "chunk":
+            sstore.chunk(p["id"], p.get("seq", 0), p.get("data", b""))
+        elif op == "playlist":
+            sstore.playlist(p["id"], p.get("text", ""))
+        elif op == "end":
+            sstore.end(p["id"], p.get("ext"))
 
     # ---------- UI ----------
 
@@ -252,6 +287,8 @@ class App:
                    command=self._settings_dialog).pack(side="left", padx=(8, 0))
         ttk.Button(self._top_btns, text=f"{i18n.tr('Changelog')}…",
                    command=self._changelog_window).pack(side="left", padx=(8, 0))
+        ttk.Button(self._top_btns, text=f"{i18n.tr('Grab site')}…",
+                   command=self._grab_site_window).pack(side="left", padx=(8, 0))
 
         self._top_stats = ttk.Frame(self._top)
         ttk.Label(self._top_stats, text="Downloads:").pack(side="left", padx=(0, 4))
@@ -404,7 +441,11 @@ class App:
         d = tk.Toplevel(self.root)
         d.title("Add Downloads")
         d.transient(self.root)
-        d.grab_set()
+        d.update_idletasks()
+        try:
+            d.grab_set()
+        except tk.TclError:
+            pass
 
         def add():
             out = save_dir.get().strip() or DEFAULT_DIR
@@ -414,8 +455,14 @@ class App:
             except ValueError:
                 lim_kbps = 0
             sha = sha256.get().strip().lower() or None
+            prof_name = profile.get().strip()
+            prof_base = None
+            if prof_name:
+                prof_base = (settings.get("profiles") or {}).get(
+                    prof_name, {}).get("base")
             if self._enqueue(txt, out, conns.get(), lim_kbps,
-                             auto_category=auto_cat.get(), sha256_expected=sha):
+                             auto_category=auto_cat.get(), sha256_expected=sha,
+                             profile_base=prof_base):
                 d.destroy()
 
         ttk.Button(d, text="Add", command=add).pack(
@@ -443,6 +490,16 @@ class App:
                 save_dir.set(chosen)
 
         ttk.Button(ff, text="Browse…", command=browse).pack(side="left", padx=(6, 0))
+
+        prof_names = ["(default folders)"] + sorted((settings.get("profiles") or {}).keys())
+        profile = tk.StringVar(value=prof_names[0])
+        pprof = ttk.Frame(f)
+        pprof.pack(anchor="w", pady=(2, 8))
+        ttk.Label(pprof, text="Save profile:").pack(side="left")
+        ttk.Combobox(pprof, textvariable=profile, values=prof_names,
+                     state="readonly", width=24).pack(side="left", padx=(6, 0))
+        ttk.Label(pprof, text="categories are saved under the profile's "
+                              "folder").pack(side="left", padx=(8, 0))
 
         conns = tk.IntVar(value=8)
         crow = ttk.Frame(f)
@@ -504,12 +561,15 @@ class App:
         return r
 
     def _add_urls(self, urls, out_dir, n=8, limit_kbps=0, auto_category=False,
-                   name_hint=None, sha256_expected=None):
+                   name_hint=None, sha256_expected=None, profile_base=None):
         """Add URL(s) to the table: dedupe against existing rows, adopt any
         interrupted work found in the workdir. When ``auto_category`` is set,
         each URL's destination is chosen by its file's category instead of
-        ``out_dir``. ``name_hint`` (browser's original filename) is preferred
+        ``out_dir``. ``profile_base`` (a save-folder profile) wins over both:
+        files are category-sorted under ``profile_base/<Label>``.
+        ``name_hint`` (browser's original filename) is preferred
         over the URL-derived name. ``sha256_expected`` verifies the result.
+        ftp:// URLs download via FtpTask (one connection, resumable).
         Returns (added, resumed, skipped)."""
         overrides = settings.get("category_dirs") or {}
         known = {r.url for r in self.rows}
@@ -530,13 +590,18 @@ class App:
                 else:
                     skipped += 1
                 continue
-            if auto_category:
+            if profile_base:
+                dest = categories.destination_for(
+                    name_from_url(u), overrides, base=profile_base)
+            elif auto_category:
                 dest = categories.destination_for(
                     name_from_url(u), overrides)
             else:
                 dest = out_dir
             os.makedirs(dest, exist_ok=True)
-            if media.is_media_url(u) and media.available():
+            if u.startswith("ftp://"):
+                t = grabber.FtpTask(u, dest, q=self.q, name_hint=name_hint)
+            elif media.is_media_url(u) and media.available():
                 t = media.MediaTask(u, dest, n=n, q=self.q,
                                     limit_kbps=limit_kbps)
             else:
@@ -547,7 +612,7 @@ class App:
         return added, resumed, skipped
 
     def _enqueue(self, txt, out_dir, n, limit_kbps=0, auto_category=False,
-                 sha256_expected=None):
+                 sha256_expected=None, profile_base=None):
         urls = [u.strip() for u in txt.get("1.0", "end").splitlines() if u.strip()]
         if not urls:
             return False
@@ -560,7 +625,8 @@ class App:
                                     "(one expected digest per download)")
         added, resumed, skipped = self._add_urls(
             urls, out_dir, n, limit_kbps, auto_category,
-            sha256_expected=(sha256_expected if len(urls) == 1 else None))
+            sha256_expected=(sha256_expected if len(urls) == 1 else None),
+            profile_base=profile_base)
         msgs = []
         if added:
             msgs.append(f"added {added}")
@@ -620,7 +686,9 @@ class App:
             # the original worker thread is blocked on the pause flag;
             # clearing it resumes it in place
             r.task.resume()
-            r.status = "downloading"
+            r.status = ("streaming"
+                        if getattr(r.task, "mode", None) == "stream"
+                        else "downloading")
         elif r.status == "interrupted" and r.thread is not None:
             # adopted from a sidecar: hand it to the scheduler, which starts
             # it within the concurrency cap
@@ -654,7 +722,11 @@ class App:
         d = tk.Toplevel(self.root)
         d.title("Delete downloads")
         d.transient(self.root)
-        d.grab_set()
+        d.update_idletasks()
+        try:
+            d.grab_set()
+        except tk.TclError:
+            pass
         f = ttk.Frame(d, padding=14)
         f.pack(fill="both", expand=True)
         n_files = sum(1 for r in sel if r.status == "done"
@@ -753,6 +825,9 @@ class App:
             if task.mode == "media":
                 return ("media (yt-dlp)   ·   resume via yt-dlp partial   ·   "
                         "ffmpeg merge of video+audio")
+            if getattr(task, "mode", None) == "stream":
+                return (f"live stream capture ({task.kind})   ·   browser "
+                        "playback is NOT paused   ·   saved when the stream ends")
             mode_txt = (f"{task.connections_used} parallel connection(s)"
                         if task.mode == "segments" else "single connection")
             range_txt = ("range/resume: yes" if task.range_ok
@@ -807,6 +882,15 @@ class App:
                     "done": f"Media download complete ✓  →  {dest}",
                     "canceled": "Media download canceled",
                 }[mv["state"]])
+            elif getattr(task, "mode", None) == "stream":
+                merge_lbl.config(text={
+                    "pending": "Capturing live stream — saved when the "
+                               "browser ends it" + (f" ({mv['dest']})"
+                                                    if mv["dest"] else ""),
+                    "merging": "Assembling captured stream …",
+                    "done": f"Stream saved ✓  →  {dest}",
+                    "canceled": "Stream capture canceled",
+                }[mv["state"]])
             else:
                 merge_lbl.config(text={
                     "pending": f"Combine & move: waiting for all connections → "
@@ -829,7 +913,11 @@ class App:
         d = tk.Toplevel(self.root)
         d.title("Settings")
         d.transient(self.root)
-        d.grab_set()
+        d.update_idletasks()
+        try:
+            d.grab_set()
+        except tk.TclError:
+            pass
         f = ttk.Frame(d, padding=14)
         f.pack(fill="both", expand=True)
 
@@ -922,6 +1010,48 @@ class App:
         ttk.Checkbutton(cinner, text="Sort new downloads into category folders",
                         variable=auto_var).pack(anchor="w", pady=(6, 0))
 
+        # --- save-folder profiles ---
+        ssec = ttk.LabelFrame(f, text="Save folder profiles")
+        ssec.pack(fill="x", pady=(10, 0))
+        sinner = ttk.Frame(ssec, padding=6)
+        sinner.pack(fill="x")
+        prof_rows: list = []          # (name_var, base_var, frame)
+
+        def add_prof_row(name="", base=""):
+            row = ttk.Frame(sinner)
+            row.pack(fill="x", pady=2)
+            nv = tk.StringVar(value=name)
+            bv = tk.StringVar(value=base)
+            ttk.Entry(row, textvariable=nv, width=12,
+                      justify="center").pack(side="left")
+            ttk.Entry(row, textvariable=bv, width=36).pack(side="left",
+                                                           fill="x",
+                                                           expand=True,
+                                                           padx=4)
+            def _browse():
+                chosen = filedialog.askdirectory(
+                    parent=d, initialdir=bv.get() or os.path.expanduser("~"))
+                if chosen:
+                    bv.set(chosen)
+            ttk.Button(row, text="…", width=3, command=_browse).pack(
+                side="left")
+            def _del():
+                row.destroy()
+                prof_rows.remove((nv, bv, row))
+            ttk.Button(row, text="✕", width=2, command=_del).pack(
+                side="left", padx=(4, 0))
+            prof_rows.append((nv, bv, row))
+
+        for pname, pval in sorted((settings.get("profiles") or {}).items()):
+            add_prof_row(pname, pval.get("base", ""))
+        add_prof_row()                 # one empty row ready to fill in
+        ttk.Label(sinner, anchor="w", wraplength=380,
+                  text="A profile is a base folder: files are sorted into "
+                       "<profile>/Documents, /Music, /Video, /Pictures "
+                       "(other files go to the profile folder itself). "
+                       "Pick a profile in the Add-downloads dialog.").pack(
+            anchor="w", pady=(4, 0))
+
         # --- browser bridge ---
         bsec = ttk.LabelFrame(f, text="Browser integration")
         bsec.pack(fill="x", pady=(10, 0))
@@ -957,6 +1087,9 @@ class App:
                 "theme": self._theme_var.get(),
                 "close_to_tray": bool(c2t.get()),
                 "language": _lang_code(),
+                "profiles": {nv.get().strip(): {"base": bv.get().strip()}
+                             for nv, bv, _row in prof_rows
+                             if nv.get().strip() and bv.get().strip()},
             })
             from ..engine import net as _net
             _net.set_proxy(proxy_var.get().strip())
@@ -985,7 +1118,8 @@ class App:
             self.lbl_bridge.config(text="Bridge: off")
             return
         if not was_running and enabled:
-            b = Bridge(self._on_bridge_download, port)
+            b = Bridge(self._on_bridge_download, port,
+                       on_stream=self._on_bridge_stream)
             try:
                 b.start()
             except OSError:
@@ -1063,6 +1197,133 @@ class App:
         ttk.Button(outer, text=i18n.tr("Close"), command=w.destroy
                    ).pack(side="bottom", pady=(8, 0))
         return w
+
+    def _grab_site_window(self):
+        """Site grabber / down-them-all: list every file an index page
+        (HTTP) or an FTP directory exposes, then queue them all at once —
+        100 videos, 100 PDFs, whatever the index holds. Each file becomes
+        one row: ftp:// → FtpTask, http(s):// → Task."""
+        w = tk.Toplevel(self.root)
+        w.title("Grab Site")
+        w.transient(self.root)
+        w.geometry("760x480")
+        f = ttk.Frame(w, padding=10)
+        f.pack(fill="both", expand=True)
+
+        row1 = ttk.Frame(f)
+        row1.pack(fill="x")
+        ttk.Label(row1, text="Index URL:").pack(side="left")
+        url_var = tk.StringVar()
+        ent = ttk.Entry(row1, textvariable=url_var, width=40)
+        ent.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        ttk.Label(row1, text="http(s)://… or ftp://…").pack(side="left", padx=(8, 0))
+
+        row2 = ttk.Frame(f)
+        row2.pack(fill="x", pady=(6, 0))
+        ttk.Label(row2, text="Depth:").pack(side="left")
+        depth = tk.IntVar(value=0)
+        ttk.Spinbox(row2, from_=0, to=5, textvariable=depth, width=3).pack(
+            side="left", padx=(4, 12))
+        ttk.Label(row2, text="Limit:").pack(side="left")
+        lim_var = tk.StringVar(value="0")
+        ttk.Entry(row2, textvariable=lim_var, width=6).pack(side="left", padx=(4, 8))
+        ttk.Label(row2, text="0 = no limit").pack(side="left")
+
+        mid = ttk.Frame(f)
+        mid.pack(fill="both", expand=True, pady=(8, 0))
+        results_box = tk.Listbox(mid, selectmode="extended",
+                                 exportselection=False)
+        vsb = ttk.Scrollbar(mid, orient="vertical", command=results_box.yview)
+        results_box.configure(yscrollcommand=vsb.set)
+        results_box.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="left", fill="y")
+
+        status_lbl = ttk.Label(f, text="", anchor="w")
+        status_lbl.pack(fill="x", pady=(4, 0))
+
+        file_urls: list[str] = []
+        w.results_box = results_box
+        w.status_lbl = status_lbl
+        w.file_urls = file_urls
+
+        def sel_urls():
+            return [file_urls[i] for i in results_box.curselection()]
+
+        def add_many(urls, label):
+            if not urls:
+                status_lbl.config(text="Select at least one file first")
+                return
+            auto = bool(settings.get("auto_category", True))
+            a, res, sk = self._add_urls(urls, DEFAULT_DIR, auto_category=auto)
+            status_lbl.config(
+                text=f"{label}: added {a}, resumed {res}, skipped {sk} "
+                     f"duplicate(s)")
+            w.destroy()
+
+        def do_list():
+            u = url_var.get().strip()
+            if not u:
+                status_lbl.config(text="Enter an index URL")
+                return
+            try:
+                lim = int(lim_var.get().strip() or "0")
+            except ValueError:
+                lim = 0
+            status_lbl.config(text="Listing…")
+            results_box.delete(0, "end")
+            del file_urls[:]
+            btn_list.configure(state="disabled")
+
+            def worker():
+                try:
+                    items = grabber.list_index(u, depth.get(), lim)
+                except Exception as e:                       # noqa: BLE001
+                    w.after(0, lambda: self._grab_list_done(
+                        w, None, None, str(e), btn_list))
+                    return
+
+                def apply():
+                    if not w.winfo_exists():
+                        return
+                    self._grab_list_done(w, items, None, None, btn_list)
+
+                w.after(0, apply)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+    @staticmethod
+    def _grab_list_done(w, items, _err, errmsg, btn_list):
+        """Apply a finished/failed listing on the main thread."""
+        results_box = w.results_box
+        status_lbl = w.status_lbl
+        if errmsg:
+            status_lbl.config(text=f"List failed: {errmsg}")
+            btn_list.configure(state="normal")
+            return
+        for _, n, _ in items:
+            results_box.insert("end", n)
+        fl = [i[0] for i in items if not i[2]]
+        ndirs = sum(1 for i in items if i[2])
+        w.file_urls.extend(fl)
+        status_lbl.config(text=f"{len(fl)} file(s), {ndirs} dir(s) under the "
+                               f"index")
+        btn_list.configure(state="normal")
+
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(8, 0))
+        ttk.Button(bar, text="Select all",
+                   command=lambda: results_box.select_set(0, "end")).pack(
+            side="left")
+        ttk.Button(bar, text="Add selected",
+                   command=lambda: add_many(sel_urls(), "Selected")).pack(
+            side="left", padx=(6, 0))
+        ttk.Button(bar, text="Add all",
+                   command=lambda: add_many(list(file_urls), "All")).pack(
+            side="left", padx=(6, 0))
+        btn_list = ttk.Button(bar, text="List…", command=do_list)
+        btn_list.pack(side="right")
+        ttk.Button(bar, text="Close", command=w.destroy).pack(
+            side="right", padx=(0, 6))
 
     def _history_fill(self, w):
         tv = getattr(w, "tv", None)
@@ -1146,6 +1407,12 @@ class App:
                                name_hint=req.get("name_hint"))
         except queue.Empty:
             pass
+        # drain stream-capture requests (from the bridge's thread)
+        try:
+            while True:
+                self._stream_op(self._stream_q.get_nowait())
+        except queue.Empty:
+            pass
         # drain tray actions (from the D-Bus thread) + refresh its tooltip
         if self.tray is not None:
             try:
@@ -1214,15 +1481,18 @@ class App:
             self.status.config(
                 text=f"Done: {kw['path']} "
                      f"({_human(kw.get('total'))} in {_dur(kw.get('seconds', 0))}){verified}")
-            history.record({
-                "ts": time.time(),
-                "url": task.url,
-                "name": task.final_name or task.id,
-                "path": kw.get("path", ""),
-                "total": kw.get("total"),
-                "seconds": kw.get("seconds", 0),
-                "sha256": sha,
-            })
+            # stream captures record their own history entry in the
+            # streamer's end() — don't double-record it here.
+            if getattr(task, "mode", None) != "stream":
+                history.record({
+                    "ts": time.time(),
+                    "url": task.url,
+                    "name": task.final_name or task.id,
+                    "path": kw.get("path", ""),
+                    "total": kw.get("total"),
+                    "seconds": kw.get("seconds", 0),
+                    "sha256": sha,
+                })
         elif etype == "failed":
             r.status = "failed" if "canceled" not in str(kw.get("error", "")) else "cancelled"
             r.hist.clear()
@@ -1258,6 +1528,13 @@ class App:
             vals = [ic, r.name, _human(total), _human(b),
                     f"{100 * b / total:.1f}%" if total else "?", "—", "—",
                     "canceling…", r.url]
+        elif r.status == "streaming":
+            b = t.progress_bytes() if t else 0
+            total = t.total if t else None
+            vals = [ic, r.name, _human(total) if total else "live", _human(b),
+                    f"{100 * b / total:.1f}%" if total else "?",
+                    _human(r.speed()) + "/s" if r.speed() > 0 else "—",
+                    "—", "streaming", r.url]
         else:  # queued
             vals = [ic, r.name, "", "", "", "—", "—", "queued", r.url]
         self.tree.item(r.item, values=vals)

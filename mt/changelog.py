@@ -9,6 +9,24 @@ import re
 
 # (version, items) — newest first.
 ENTRIES = [
+    ("0.4.0", [
+        "Save-folder profiles: pick a profile in Add URLs — files are "
+        "category-sorted under the profile's base folder "
+        "(base/Documents, base/Music, …), so one click keeps a whole "
+        "project organised; profiles are remembered in Settings",
+        "Site grabber / “Grab site…”: list every file an HTTP index page "
+        "or an FTP directory exposes, then queue them all at once "
+        "(Select all / Add selected / Add all) — the down-them-all tool",
+        "FTP downloads: FtpTask with resume support (RETR REST) for "
+        "grabbed FTP listings",
+        "Bangla (বাংলা) language support added to the i18n catalogs",
+        "Browser-extension stream capture: record video/audio streams "
+        "(HLS playlists, MSE blobs, direct media) while the browser keeps "
+        "playing — the new content/page scripts hook SourceBuffer "
+        "append-only, and HLS is fetched in the background service "
+        "worker; MTD muxes HLS captures to .mp4 (ffmpeg) and records "
+        "every finished capture in the history with its SHA-256",
+    ]),
     ("0.3.6", [
         "New Changelog… dialog (top bar) showing the full release history "
         "from 0.1.0 to today",

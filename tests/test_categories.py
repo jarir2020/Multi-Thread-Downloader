@@ -28,6 +28,30 @@ class TestCategorize(unittest.TestCase):
             cat.destination_for("x.mp4"),
             cat.default_dirs()[cat.VIDEO])
 
+    # --- save-folder profiles (a per-profile base dir) ---
+
+    def test_base_subfolders_by_label(self):
+        self.assertEqual(cat.dir_for(cat.MUSIC, base="/p"), "/p/Music")
+        self.assertEqual(cat.dir_for(cat.VIDEO, base="/p"), "/p/Video")
+        self.assertEqual(cat.dir_for(cat.DOCUMENTS, base="/p"),
+                         "/p/Documents")
+        self.assertEqual(cat.dir_for(cat.PICTURES, base="/p"), "/p/Pictures")
+
+    def test_other_is_the_base_itself(self):
+        self.assertEqual(cat.dir_for(cat.OTHER, base="/p"), "/p")
+
+    def test_base_beats_overrides(self):
+        # when a profile base is set, per-category overrides are ignored
+        self.assertEqual(cat.dir_for(cat.MUSIC, {cat.MUSIC: "/x"}, base="/p"),
+                         "/p/Music")
+
+    def test_destination_for_with_base(self):
+        self.assertEqual(cat.destination_for("song.mp3", base="/p"), "/p/Music")
+        self.assertEqual(cat.destination_for("notes.txt", base="/p"),
+                         "/p/Documents")
+        # an unrecognised extension -> OTHER -> the profile base dir
+        self.assertEqual(cat.destination_for("weird.xyz", base="/p"), "/p")
+
 
 if __name__ == "__main__":
     unittest.main()

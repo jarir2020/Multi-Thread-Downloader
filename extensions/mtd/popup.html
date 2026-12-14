@@ -29,12 +29,24 @@
       <input id="takeover" type="checkbox" />
       Take over browser downloads
     </label>
+    <div style="margin-top:12px; padding-top:10px; border-top:1px solid #ddd;">
+      <b>Grab media stream</b>
+      <label for="streamName">Save as (optional)</label>
+      <input id="streamName" type="text" placeholder="e.g. episode-01" />
+      <div class="row">
+        <button id="capStart">Start capture</button>
+        <button id="capStop">Stop &amp; save</button>
+      </div>
+      <div id="capStatus" style="margin-top:6px; font-size:12px; min-height:14px;"></div>
+    </div>
     <div id="status"></div>
     <p class="hint">Right-click any link and choose <b>“Download with MTD”</b>,
       or enable take-over so the browser's own downloads are cancelled and
       handed to the Multi-Thread Downloader (only while MTD is running —
-      otherwise the browser keeps them). The app must be open with the
-      bridge enabled on this port.</p>
+      otherwise the browser keeps them). <b>Grab media stream</b> captures a
+      video/audio the tab is playing (MSE or HLS) and saves a copy to MTD
+      <i>without pausing playback</i>. The app must be open with the bridge
+      enabled on this port.</p>
   </div>
   <script src="popup.js"></script>
 </body>

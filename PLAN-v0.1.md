@@ -54,7 +54,7 @@ tests/
 - **M3 — durability:** ✅ startup resume scan (`Task.adopt` + `state.scan_resumable`) lists interrupted downloads on launch; Resume/Cancel + Resume All act on them; queue + concurrency cap retained; no-range resume restarts clean.
 - **Packaging:** ✅ `./packaging/build-deb.sh` → `dist/mtd_<ver>_<arch>.deb` (GUI + CLI launchers, desktop entry, icon). Installed and verified on this box.
 
-## Shipped since v0.1 (0.2.x → 0.3.0)
+## Shipped since v0.1 (0.2.x → 0.4.0)
 - **0.2.x:** workdir partials + move-on-finish (no folder bloat), live
   per-chunk progress, URL de-duplication, HiDPI-safe columns, per-connection
   speed limit (`--limit-kbps`), download history, multi-connection check
@@ -82,6 +82,14 @@ tests/
   picker choices still pin the language.
 - **0.3.6:** Changelog… dialog (top bar, themed scrollable view of the
   release history from 0.1.0; button label translated in all catalogs).
+- **0.4.0:** save-folder profiles (Add-URLs profile picker → files
+  category-sorted under `<profile>/<Label>`, remembered in Settings),
+  Bangla (বাংলা) i18n catalog, site grabber / down-them-all (list an HTTP
+  index page or FTP directory, queue them all via FtpTask with resume),
+  browser-extension stream capture (MSE SourceBuffer hook + HLS
+  background fetch → bridge `/stream/*` → `streamer.StreamTask`, muxed
+  with ffmpeg when available, recorded in history with SHA-256; playback
+  is never interrupted).
 
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed

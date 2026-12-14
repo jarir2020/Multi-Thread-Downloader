@@ -22,6 +22,12 @@ _CATALOG = {
         "Global bandwidth limit": "Límite de ancho de banda global",
         "Theme": "Tema", "Light": "Claro", "Dark": "Oscuro",
         "Contrast": "Alto contraste", "Language": "Idioma",
+        "Grab site": "Capturar sitio", "List": "Lista",
+        "Add all": "Añadir todo", "Depth": "Profundidad", "Limit": "Límite",
+        "Profile": "Perfil", "Save folder profiles": "Perfiles de carpeta",
+        "Grab media stream": "Capturar flujo multimedia",
+        "Close": "Cerrar", "Search": "Buscar", "Retry": "Reintentar",
+        "Clear": "Limpiar",
     },
     "fr": {
         "Add URLs": "Ajouter des URL", "Pause All": "Tout mettre en pause",
@@ -32,6 +38,12 @@ _CATALOG = {
         "Global bandwidth limit": "Limite de bande passante globale",
         "Theme": "Thème", "Light": "Clair", "Dark": "Sombre",
         "Contrast": "Contraste élevé", "Language": "Langue",
+        "Grab site": "Capturer le site", "List": "Liste",
+        "Add all": "Tout ajouter", "Depth": "Profondeur", "Limit": "Limite",
+        "Profile": "Profil", "Save folder profiles": "Profils de dossiers",
+        "Grab media stream": "Capturer un flux média",
+        "Close": "Fermer", "Search": "Rechercher", "Retry": "Réessayer",
+        "Clear": "Effacer",
     },
     "de": {
         "Add URLs": "URLs hinzufügen", "Pause All": "Alle pausieren",
@@ -42,6 +54,12 @@ _CATALOG = {
         "Global bandwidth limit": "Globales Datenvolumen-Limit",
         "Theme": "Design", "Light": "Hell", "Dark": "Dunkel",
         "Contrast": "Hoher Kontrast", "Language": "Sprache",
+        "Grab site": "Site grabben", "List": "Liste",
+        "Add all": "Alle hinzufügen", "Depth": "Tiefe", "Limit": "Limit",
+        "Profile": "Profil", "Save folder profiles": "Ordner-Profile",
+        "Grab media stream": "Medienstream aufnehmen",
+        "Close": "Schließen", "Search": "Suchen",
+        "Retry": "Erneut versuchen", "Clear": "Leeren",
     },
     "ar": {
         "Add URLs": "إضافة روابط", "Pause All": "إيقاف الكل",
@@ -52,6 +70,28 @@ _CATALOG = {
         "Global bandwidth limit": "الحد الأقصى للنطاق الترددي العام",
         "Theme": "السمة", "Light": "فاتح", "Dark": "داكن",
         "Contrast": "تباين عالٍ", "Language": "اللغة",
+        "Grab site": "اقتناص الموقع", "List": "قائمة",
+        "Add all": "إضافة الكل", "Depth": "العمق", "Limit": "الحد",
+        "Profile": "الملف الشخصي", "Save folder profiles": "ملفات المجلدات",
+        "Grab media stream": "اقتناص بث الوسائط",
+        "Close": "إغلاق", "Search": "بحث", "Retry": "إعادة المحاولة",
+        "Clear": "مسح",
+    },
+    "bn": {
+        "Add URLs": "ইউআরএল যোগ করুন", "Pause All": "সব পজ করুন",
+        "Resume All": "সব চালু করুন", "History": "ইতিহাস",
+        "Settings": "সেটিংস", "Changelog": "পরিবর্তন রেকর্ড", "Pause": "পজ", "Resume": "চালু",
+        "Cancel": "বাতিল", "Delete": "মুছুন", "Connections": "কানেকশন",
+        "Download with MTD": "MTD দিয়ে ডাউনলোড করুন",
+        "Global bandwidth limit": "গ্লোবাল ব্যান্ডউইথ সীমা",
+        "Theme": "থিম", "Light": "লাইট", "Dark": "ডার্ক",
+        "Contrast": "উচ্চ কন্ট্রাস্ট", "Language": "ভাষা",
+        "Grab site": "সাইট গ্র্যাব করুন", "List": "তালিকা",
+        "Add all": "সব যোগ করুন", "Depth": "গভীরতা", "Limit": "সীমা",
+        "Profile": "প্রোফাইল", "Save folder profiles": "ফোল্ডার প্রোফাইল",
+        "Grab media stream": "মিডিয়া স্ট্রিম গ্র্যাব করুন",
+        "Close": "বন্ধ করুন", "Search": "খুঁজুন", "Retry": "পুনরায় চেষ্টা",
+        "Clear": "পরিষ্কার",
     },
 }
 
@@ -122,13 +162,13 @@ def native_names():
     """Display names for the language picker (in their own language)."""
     names = {"auto": "Auto (" + _native_for(_detect()) + ")",
              "en": "English", "es": "Español", "fr": "Français",
-             "de": "Deutsch", "ar": "العربية"}
+             "de": "Deutsch", "ar": "العربية", "bn": "বাংলা"}
     return names
 
 
 def _native_for(code):
     base = {"en": "English", "es": "Español", "fr": "Français",
-            "de": "Deutsch", "ar": "العربية"}
+            "de": "Deutsch", "ar": "العربية", "bn": "বাংলা"}
     return base.get(code, code)
 
 

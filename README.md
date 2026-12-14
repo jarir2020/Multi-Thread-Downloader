@@ -5,7 +5,9 @@ Multi-connection segmented HTTP/HTTPS downloads with live progress, speed,
 ETA, pause/resume, and restart-safe state. No dependencies: Python 3.10+
 stdlib only.
 
-**v0.3 — engine + CLI + GUI.** Browser bridge, categories, bulk delete,
+**v0.4 — engine + CLI + GUI.** Save-folder profiles, a site grabber
+(down-them-all for HTTP index pages and FTP listings), stream capture in
+the browser extension, Bangla, browser bridge, categories, bulk delete,
 history, and per/global speed limits. See [PLAN-v0.1.md](PLAN-v0.1.md);
 the full feature spec lives in [Plan.md](Plan.md).
 
@@ -203,10 +205,48 @@ the name text is tinted to match, so a busy table stays scannable.
 **Auto**, which follows your OS locale (`LC_ALL` / `LC_MESSAGES` /
 `LANGUAGE` / `LANG`) on every start, so the app matches the language of
 your system without any setup; choose a specific language to pin it.
-English, Español, Français, Deutsch and العربية ship — the choice
+English, Español, Français, Deutsch, العربية and বাংলা ship — the choice
 persists, and any untranslated string falls back to English so partial
 catalogs never leave blanks. Add your own catalog in `mt/i18n.py`
 (source strings are the English labels).
+
+## Save-folder profiles
+
+Instead of one global “Auto category” folder set, the Add-URLs dialog has a
+**Save profile** picker. A profile is a base folder you name once (kept in
+Settings); while it is selected, every download is category-sorted *under
+it* — `profile/Documents`, `profile/Music`, `profile/Video`,
+`profile/Pictures`, with “Other” files landing in the profile folder
+itself. This is how you keep a whole batch (a site grab, a playlist, a
+project) in its own tree. “(default folders)” uses the usual
+OS-standard locations.
+
+## Site grabber (down-them-all)
+
+The top-bar **Grab site…** window lists every file an index page exposes —
+an HTTP directory listing (`fileindex`-style pages) or an **FTP**
+directory (e.g. `ftp://host/pub/videos/`) — with **List…** walking one
+subdirectory level deeper per repeat. Then **Select all / Add selected /
+Add all** queue the listing in one shot (FTP entries download through the
+dedicated `FtpTask`, which supports resume). This is the “the page has 100
+videos and I want them all” tool.
+
+## Stream capture (browser extension)
+
+The extension can record what a tab is *playing*, without pausing it:
+
+- **MSE / DASH** players (the common case) — `page.js` (a MAIN-world
+  content script) wraps `SourceBuffer.appendBuffer` and hands every chunk
+  to MTD *after* the player already consumed it, so playback never stutters.
+- **HLS** streams — the background service worker fetches the playlist and
+  each segment in the background and posts them to the bridge; MTD assembles
+  and muxes them to a single file on finish.
+- **Direct** media URLs are simply routed to the normal download engine.
+
+Use the extension popup’s **Grab media stream** box: type the capture name,
+*Start capture*, let it play, then *Stop & save*. The capture appears in
+the MTD table as a `streaming` row and, when finished, is recorded in the
+history like any other download.
 
 ## Changelog
 

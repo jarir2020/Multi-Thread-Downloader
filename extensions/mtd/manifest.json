@@ -1,11 +1,29 @@
 {
   "manifest_version": 3,
   "name": "MTD Browser Bridge",
-  "version": "1.0.0",
-  "description": "Send links to the Multi-Thread Downloader running on this computer (localhost bridge).",
+  "version": "1.1.0",
+  "description": "Send links to the Multi-Thread Downloader running on this computer (localhost bridge), and capture media streams being played in a tab.",
   "permissions": ["contextMenus", "storage", "downloads"],
-  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://*/*",
+    "https://*/*"
+  ],
   "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["page.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    }
+  ],
   "action": {
     "default_title": "MTD bridge settings",
     "default_popup": "popup.html"

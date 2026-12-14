@@ -26,6 +26,43 @@ async function init() {
 
   $("test").addEventListener("click", () => test(parseInt($("port").value, 10) || DEFAULT_PORT));
 
+  async function health(port) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/health`, { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      return res.ok && !!data.ok;
+    } catch (e) { return false; }
+  }
+
+  // --- Grab media stream on the active tab ---
+  async function activeTab() {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab;
+  }
+  function capSet(msg, ok) {
+    const el = $("capStatus");
+    el.textContent = msg;
+    el.className = ok ? "ok" : "err";
+  }
+  async function capture(cmd) {
+    const tab = await activeTab();
+    if (!tab || tab.id == null) { capSet("No tab to capture", false); return; }
+    const port = parseInt($("port").value, 10) || DEFAULT_PORT;
+    const alive = await health(port);
+    if (!alive) { capSet("MTD not reachable — start it first", false); return; }
+    const name = $("streamName").value.trim() || undefined;
+    try {
+      await chrome.tabs.sendMessage(tab.id, { __mtdcmd: true, cmd, name });
+      capSet(cmd === "start"
+        ? "Capturing — playback keeps running"
+        : "Stopped — saving to MTD…", true);
+    } catch (e) {
+      capSet("Capture failed: " + (e && e.message || e), false);
+    }
+  }
+  $("capStart").addEventListener("click", () => capture("start"));
+  $("capStop").addEventListener("click", () => capture("stop"));
+
   async function test(port) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/health`, { cache: "no-store" });

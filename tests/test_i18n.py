@@ -31,6 +31,17 @@ class TestI18n(unittest.TestCase):
         i18n.set_language("ar", persist=False)
         self.assertEqual(i18n.tr("Delete"), "حذف")
 
+    def test_bangla_translation(self):
+        i18n.set_language("bn", persist=False)
+        self.assertEqual(i18n.current(), "bn")
+        self.assertEqual(i18n.tr("Add URLs"), "ইউআরএল যোগ করুন")
+        self.assertEqual(i18n.tr("Grab site"), "সাইট গ্র্যাব করুন")
+        self.assertEqual(i18n.tr("Grab media stream"),
+                         "মিডিয়া স্ট্রিম গ্র্যাব করুন")
+        # an untranslated key still falls back to its source under bn
+        self.assertEqual(i18n.tr("This key is not translated"),
+                         "This key is not translated")
+
     def test_unknown_key_falls_back_to_source(self):
         i18n.set_language("de", persist=False)
         self.assertEqual(i18n.tr("This key is not translated"),
@@ -74,6 +85,10 @@ class TestI18n(unittest.TestCase):
 
     def test_language_list_contains_auto(self):
         self.assertIn("auto", i18n.languages())
+
+    def test_bangla_is_offerered(self):
+        self.assertIn("bn", i18n.languages())
+        self.assertEqual(i18n.native_names().get("bn"), "বাংলা")
 
 
 if __name__ == "__main__":

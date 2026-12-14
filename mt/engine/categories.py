@@ -78,13 +78,21 @@ def default_dirs():
             OTHER: os.path.join(home, "Downloads")}
 
 
-def dir_for(category, overrides=None):
-    """Destination dir for a category: user override wins, else OS default."""
+def dir_for(category, overrides=None, base=None):
+    """Destination dir for a category.
+
+    With ``base`` (a save-folder profile): files go to
+    ``base/<Label>`` (``Other`` → ``base`` itself) instead of the
+    OS-default/override folders. Otherwise a user override wins, then the
+    OS default.
+    """
     overrides = overrides or {}
+    if base:
+        return base if category == OTHER else os.path.join(base, _LABELS[category])
     return overrides.get(category) or default_dirs()[category]
 
 
-def destination_for(filename, overrides=None):
+def destination_for(filename, overrides=None, base=None):
     """Where a file of this name should be saved (category-aware, no
     explicit user folder)."""
-    return dir_for(category_of(filename), overrides)
+    return dir_for(category_of(filename), overrides, base=base)
