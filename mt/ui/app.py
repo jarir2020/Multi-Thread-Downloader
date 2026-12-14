@@ -14,7 +14,8 @@ from ..engine import bandwidth
 from ..engine import state as mstate
 from ..engine import media
 from ..engine.state import find_by_url, name_from_url, scan_resumable
-from .. import i18n
+import mt
+from .. import changelog, i18n
 from . import theme as theme_mod
 
 MAX_ACTIVE = 3
@@ -249,6 +250,8 @@ class App:
                    command=self._history_window).pack(side="left", padx=(8, 0))
         ttk.Button(self._top_btns, text=f"{i18n.tr('Settings')}…",
                    command=self._settings_dialog).pack(side="left", padx=(8, 0))
+        ttk.Button(self._top_btns, text=f"{i18n.tr('Changelog')}…",
+                   command=self._changelog_window).pack(side="left", padx=(8, 0))
 
         self._top_stats = ttk.Frame(self._top)
         ttk.Label(self._top_stats, text="Downloads:").pack(side="left", padx=(0, 4))
@@ -1033,6 +1036,33 @@ class App:
         w.tv, w.q = tv, q
         self._history_fill(w)
         tv.bind("<Double-1>", lambda e: self._history_open(w, True))
+
+    def _changelog_window(self):
+        w = tk.Toplevel(self.root)
+        w.title(f"Changelog — Multi-Thread Downloader {mt.__version__}")
+        w.transient(self.root)
+        w.geometry("720x460")
+        outer = ttk.Frame(w, padding=8)
+        outer.pack(fill="both", expand=True)
+
+        txt = tk.Text(outer, wrap="word", relief="flat",
+                      font=("TkDefaultFont", 10), background=w.cget("bg"))
+        vsb = ttk.Scrollbar(outer, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=vsb.set)
+        txt.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="left", fill="y")
+
+        for v, items in changelog.ENTRIES:
+            txt.insert("end", f"{v}  ", ("ver",))
+            for it in items:
+                txt.insert("end", f"•  {it}\n", "item")
+            txt.insert("end", "\n")
+        txt.configure(state="disabled")
+        txt.tag_configure("ver", font=("TkDefaultFont", 11, "bold"))
+        w.bind("<Escape>", lambda e: w.destroy())
+        ttk.Button(outer, text=i18n.tr("Close"), command=w.destroy
+                   ).pack(side="bottom", pady=(8, 0))
+        return w
 
     def _history_fill(self, w):
         tv = getattr(w, "tv", None)

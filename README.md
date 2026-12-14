@@ -208,6 +208,14 @@ persists, and any untranslated string falls back to English so partial
 catalogs never leave blanks. Add your own catalog in `mt/i18n.py`
 (source strings are the English labels).
 
+## Changelog
+
+The top-bar **Changelog…** button opens a scrollable, themed view of the
+full release history (from 0.1.0 to the current version, newest first).
+The data lives in `mt/changelog.py` as structured entries, so the
+`.deb` carries it without any extra data files — add a new entry there
+for each release.
+
 ## Tests
 
 ```bash

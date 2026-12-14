@@ -80,6 +80,8 @@ tests/
 - **0.3.5:** locale auto-detect for i18n — "Auto" is the default language
   and follows LC_ALL/LC_MESSAGES/LANGUAGE/LANG on each start; explicit
   picker choices still pin the language.
+- **0.3.6:** Changelog… dialog (top bar, themed scrollable view of the
+  release history from 0.1.0; button label translated in all catalogs).
 
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed

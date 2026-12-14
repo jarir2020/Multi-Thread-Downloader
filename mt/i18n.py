@@ -16,7 +16,7 @@ _CATALOG = {
     "es": {
         "Add URLs": "Añadir URLs", "Pause All": "Pausar todo",
         "Resume All": "Reanudar todo", "History": "Historial",
-        "Settings": "Ajustes", "Pause": "Pausar", "Resume": "Reanudar",
+        "Settings": "Ajustes", "Changelog": "Registro de cambios", "Pause": "Pausar", "Resume": "Reanudar",
         "Cancel": "Cancelar", "Delete": "Eliminar", "Connections": "Conexiones",
         "Download with MTD": "Descargar con MTD",
         "Global bandwidth limit": "Límite de ancho de banda global",
@@ -26,7 +26,7 @@ _CATALOG = {
     "fr": {
         "Add URLs": "Ajouter des URL", "Pause All": "Tout mettre en pause",
         "Resume All": "Tout reprendre", "History": "Historique",
-        "Settings": "Réglages", "Pause": "Pause", "Resume": "Reprendre",
+        "Settings": "Réglages", "Changelog": "Journal des modifications", "Pause": "Pause", "Resume": "Reprendre",
         "Cancel": "Annuler", "Delete": "Supprimer",
         "Connections": "Connexions", "Download with MTD": "Télécharger avec MTD",
         "Global bandwidth limit": "Limite de bande passante globale",
@@ -36,7 +36,7 @@ _CATALOG = {
     "de": {
         "Add URLs": "URLs hinzufügen", "Pause All": "Alle pausieren",
         "Resume All": "Alle fortsetzen", "History": "Verlauf",
-        "Settings": "Einstellungen", "Pause": "Pause", "Resume": "Fortsetzen",
+        "Settings": "Einstellungen", "Changelog": "Änderungsprotokoll", "Pause": "Pause", "Resume": "Fortsetzen",
         "Cancel": "Abbrechen", "Delete": "Löschen",
         "Connections": "Verbindungen", "Download with MTD": "Mit MTD laden",
         "Global bandwidth limit": "Globales Datenvolumen-Limit",
@@ -46,7 +46,7 @@ _CATALOG = {
     "ar": {
         "Add URLs": "إضافة روابط", "Pause All": "إيقاف الكل",
         "Resume All": "استئناف الكل", "History": "السجل",
-        "Settings": "الإعدادات", "Pause": "إيقاف", "Resume": "استئناف",
+        "Settings": "الإعدادات", "Changelog": "سجل التغييرات", "Pause": "إيقاف", "Resume": "استئناف",
         "Cancel": "إلغاء", "Delete": "حذف", "Connections": "الاتصالات",
         "Download with MTD": "تنزيل عبر MTD",
         "Global bandwidth limit": "الحد الأقصى للنطاق الترددي العام",
