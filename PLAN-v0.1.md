@@ -54,6 +54,17 @@ tests/
 - **M3 — durability:** ✅ startup resume scan (`Task.adopt` + `state.scan_resumable`) lists interrupted downloads on launch; Resume/Cancel + Resume All act on them; queue + concurrency cap retained; no-range resume restarts clean.
 - **Packaging:** ✅ `./packaging/build-deb.sh` → `dist/mtd_<ver>_<arch>.deb` (GUI + CLI launchers, desktop entry, icon). Installed and verified on this box.
 
+## Shipped since v0.1 (0.2.x → 0.3.0)
+- **0.2.x:** workdir partials + move-on-finish (no folder bloat), live
+  per-chunk progress, URL de-duplication, HiDPI-safe columns, per-connection
+  speed limit (`--limit-kbps`), download history, multi-connection check
+  (parallel-range probe → single-connection fallback), live
+  Connections/merge view.
+- **0.3.0:** global bandwidth limit (shared leaky bucket, `--global-kbps`,
+  Settings), file categories (OS-standard folders, overridable, auto-sort
+  toggle), browser bridge (localhost HTTP + MV3 extension,
+  `extensions/mtd/`), bulk delete (records ± finished files ± history).
+
 ## Acceptance
 - 100 MB test file completes byte-exact (compare md5 to server copy) at multi-connection speed
 - Kill app mid-download → restart → resume → still byte-exact
