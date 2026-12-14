@@ -878,7 +878,10 @@ class App:
         lang_row.pack(anchor="w", pady=(6, 0))
         lang_codes = i18n.languages()
         lang_names = [i18n.native_names().get(c, c) for c in lang_codes]
-        lang_var = tk.StringVar(value=lang_names[lang_codes.index(i18n.current())])
+        init_code = settings.get("language", "auto")
+        if init_code not in lang_codes:
+            init_code = "auto"
+        lang_var = tk.StringVar(value=lang_names[lang_codes.index(init_code)])
         ttk.Label(lang_row, text=i18n.tr("Language") + ":").pack(side="left")
         ttk.Combobox(lang_row, textvariable=lang_var,
                      values=lang_names, state="readonly",
@@ -888,7 +891,7 @@ class App:
             try:
                 return lang_codes[lang_names.index(lang_var.get())]
             except (ValueError, IndexError):
-                return "en"
+                return "auto"
 
         # --- categories ---
         csec = ttk.LabelFrame(f, text="Category folders")

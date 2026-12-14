@@ -41,12 +41,39 @@ class TestI18n(unittest.TestCase):
         self.assertEqual(settings.get("language"), "fr")
         self.assertEqual(i18n.current(), "fr")
 
-    def test_bad_code_falls_back_to_english(self):
-        self.assertEqual(i18n.set_language("xx", persist=False), "en")
+    def test_bad_code_falls_back_to_auto(self):
+        self.assertEqual(i18n.set_language("xx", persist=False), "auto")
 
-    def test_languages_lists_english_first(self):
-        self.assertEqual(i18n.languages()[0], "en")
-        self.assertGreater(len(i18n.languages()), 1)
+    def test_languages_lists_auto_then_english(self):
+        self.assertEqual(i18n.languages()[:2], ["auto", "en"])
+        self.assertGreater(len(i18n.languages()), 2)
+
+    # --- locale auto-detect ---
+
+    def test_auto_detects_from_lang(self):
+        i18n.set_language("auto", persist=False)
+        with mock.patch.dict(os.environ, {"LANG": "fr_FR.UTF-8"}):
+            self.assertEqual(i18n._detect(), "fr")
+            self.assertEqual(i18n.current(), "fr")
+            self.assertEqual(i18n.tr("Settings"), "Réglages")
+
+    def test_lc_all_takes_precedence(self):
+        with mock.patch.dict(os.environ, {"LC_ALL": "de", "LANG": "fr_FR.UTF-8"}):
+            self.assertEqual(i18n._detect(), "de")
+
+    def test_unsupported_locale_falls_back_to_english(self):
+        with mock.patch.dict(os.environ, {"LANG": "pt_BR.UTF-8"}):
+            self.assertEqual(i18n._detect(), "en")
+
+    def test_explicit_language_wins_over_locale(self):
+        with mock.patch.dict(os.environ, {"LANG": "fr_FR.UTF-8"}):
+            i18n.set_language("de", persist=False)
+            self.assertEqual(i18n.current(), "de")
+            i18n.set_language("auto", persist=False)
+            self.assertEqual(i18n.current(), "fr")
+
+    def test_language_list_contains_auto(self):
+        self.assertIn("auto", i18n.languages())
 
 
 if __name__ == "__main__":

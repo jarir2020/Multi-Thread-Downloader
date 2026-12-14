@@ -199,10 +199,14 @@ the name text is tinted to match, so a busy table stays scannable.
 
 ## Languages (i18n)
 
-**Settings… → Appearance → Language** picks the UI language (English,
-Español, Français, Deutsch, العربية). The choice persists; unknown strings
-fall back to English, so partial catalogs never leave blanks. Add your own
-catalog in `mt/i18n.py` (source strings are the English labels).
+**Settings… → Appearance → Language** picks the UI language. The default is
+**Auto**, which follows your OS locale (`LC_ALL` / `LC_MESSAGES` /
+`LANGUAGE` / `LANG`) on every start, so the app matches the language of
+your system without any setup; choose a specific language to pin it.
+English, Español, Français, Deutsch and العربية ship — the choice
+persists, and any untranslated string falls back to English so partial
+catalogs never leave blanks. Add your own catalog in `mt/i18n.py`
+(source strings are the English labels).
 
 ## Tests
 

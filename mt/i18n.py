@@ -12,6 +12,7 @@ from .engine import settings
 # source language, so every string translates to itself.
 _CATALOG = {
     "en": {},
+    "auto": {},   # sentinel: follows the OS locale (see _detect)
     "es": {
         "Add URLs": "Añadir URLs", "Pause All": "Pausar todo",
         "Resume All": "Reanudar todo", "History": "Historial",
@@ -58,25 +59,49 @@ _LANG_KEY = "language"
 _STATE = {"lang": None}     # in-memory current language (live switch)
 
 
+def _detect():
+    """Best-supported language from the OS locale.
+
+    Checks the usual environment variables in precedence order; a value
+    like ``fr_FR.UTF-8`` maps to ``fr``. Unsupported locales fall back to
+    English. ``LANGUAGE`` may hold a colon-separated preference list.
+    """
+    import os
+    for var in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+        raw = os.environ.get(var, "").strip()
+        if not raw:
+            continue
+        entries = raw.split(":") if ":" in raw else [raw]
+        for entry in entries:
+            code = entry.split(".")[0].split("_")[0].lower()
+            if code in _CATALOG:
+                return code
+    return "en"
+
+
 def _init():
     if _STATE["lang"] is None:
-        lang = settings.get(_LANG_KEY, "en")
-        _STATE["lang"] = lang if lang in _CATALOG else "en"
+        lang = settings.get(_LANG_KEY, "auto")
+        _STATE["lang"] = lang if lang in _CATALOG else "auto"
 
 
 def languages():
-    """Available language codes (English first)."""
-    return ["en"] + [c for c in _CATALOG if c != "en"]
+    """Available language codes, Auto first, then English."""
+    return ["auto", "en"] + [c for c in _CATALOG if c not in ("auto", "en")]
 
 
 def current():
     _init()
-    return _STATE["lang"] if _STATE["lang"] in _CATALOG else "en"
+    lang = _STATE["lang"]
+    if lang == "auto" or lang not in _CATALOG:
+        return _detect()
+    return lang
 
 
 def set_language(code, persist=True):
-    """Switch the live language (in-memory); optionally persist to settings."""
-    code = code if code in _CATALOG else "en"
+    """Switch the live language (in-memory); optionally persist to settings.
+    ``"auto"`` follows the OS locale; any other known code is used verbatim."""
+    code = code if code in _CATALOG else "auto"
     _STATE["lang"] = code
     if persist:
         settings.set_many({_LANG_KEY: code})
@@ -88,16 +113,23 @@ def tr(s):
     Unknown strings fall back to the source, so missing translations never
     crash the UI or leave blanks."""
     lang = current()
-    if lang == "en":
+    if lang in ("en", "auto"):
         return s
     return _CATALOG.get(lang, {}).get(s, s)
 
 
 def native_names():
     """Display names for the language picker (in their own language)."""
-    names = {"en": "English", "es": "Español", "fr": "Français",
+    names = {"auto": "Auto (" + _native_for(_detect()) + ")",
+             "en": "English", "es": "Español", "fr": "Français",
              "de": "Deutsch", "ar": "العربية"}
     return names
+
+
+def _native_for(code):
+    base = {"en": "English", "es": "Español", "fr": "Français",
+            "de": "Deutsch", "ar": "العربية"}
+    return base.get(code, code)
 
 
 def apply(root):
