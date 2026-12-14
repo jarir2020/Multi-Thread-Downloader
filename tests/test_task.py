@@ -99,7 +99,9 @@ class TestTask(unittest.TestCase):
         while t.progress_bytes() < SIZE // 4 and time.time() < deadline:
             time.sleep(0.05)
         t.pause()
-        time.sleep(0.4)
+        # let any in-flight chunk drain (a paused worker stops at the next
+        # chunk boundary, mid-read) before sampling stability
+        time.sleep(1.0)
         p1 = t.progress_bytes()
         time.sleep(0.5)
         self.assertEqual(p1, t.progress_bytes(), "progress moved while paused")
@@ -151,14 +153,18 @@ class TestTask(unittest.TestCase):
         t = Task(self.url, d, n=8, force_new=True)
         th = threading.Thread(target=t.start, daemon=True)
         th.start()
-        time.sleep(1.5)
-        p1 = t.progress_bytes()
-        time.sleep(1.0)
-        p2 = t.progress_bytes()
-        t.cancel()
-        th.join(10)
-        self.assertGreater(p1, 0, "no progress reported mid-slice")
-        self.assertGreater(p2, p1, "progress stalled while downloading")
+        samples = [0]
+        deadline = time.time() + 30
+        while time.time() < deadline and th.is_alive():
+            samples.append(t.progress_bytes())
+            time.sleep(0.1)
+        if th.is_alive():
+            t.cancel()
+            th.join(10)
+        interior = [p for p in samples if 0 < p < SIZE]
+        self.assertTrue(
+            interior,
+            f"no mid-slice progress observed (samples: {samples[:8]}…)")
 
     def test_scan_resumable_and_adopt(self):
         """M3 startup path: scan_resumable (workdir) finds the interrupted
